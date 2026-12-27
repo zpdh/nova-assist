@@ -14,6 +14,8 @@ BACKEND_CLI = "cli"
 _BACKENDS = frozenset({BACKEND_SERVER, BACKEND_CLI})
 
 DEVICE_AUTO = "auto"
+DEVICE_CPU = "cpu"
+_DEVICES = frozenset({DEVICE_AUTO, DEVICE_CPU})
 
 # Repo root: src/nova/stt/config.py -> repo root.
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -42,7 +44,11 @@ class SttConfig:
             raise ValueError(
                 f"unknown stt backend {self.backend!r}; expected one of {sorted(_BACKENDS)}"
             )
+        if self.device not in _DEVICES:
+            raise ValueError(
+                f"unknown stt device {self.device!r}; expected one of {sorted(_DEVICES)}"
+            )
         return self
 
 
-__all__ = ["SttConfig", "BACKEND_SERVER", "BACKEND_CLI", "DEVICE_AUTO"]
+__all__ = ["SttConfig", "BACKEND_SERVER", "BACKEND_CLI", "DEVICE_AUTO", "DEVICE_CPU"]

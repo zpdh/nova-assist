@@ -21,7 +21,7 @@ from types import TracebackType
 
 import httpx
 
-from nova.stt.config import SttConfig
+from nova.stt.config import DEVICE_CPU, SttConfig
 from nova.stt.errors import SttError, SttTimeout, SttUnavailable
 from nova.stt.parsing import parse_response
 from nova.stt.types import Transcript
@@ -172,7 +172,7 @@ class WhisperServerTranscriber:
             "-t",
             str(self._config.threads),
         ]
-        if self._config.device == "cpu":
+        if self._config.device == DEVICE_CPU:
             cmd.append("-ng")
 
         self._log_path = _server_log_path()
