@@ -29,6 +29,7 @@ db_path = "data/nova.db"
 # Microphone capture backend: "parecord" (PipeWire/Pulse), "arecord" (ALSA),
 # or "pw-record" (PipeWire native).
 backend = "parecord"
+# Capture format is fixed: whisper.cpp only accepts 16 kHz mono 16-bit PCM.
 sample_rate = 16000
 channels = 1
 # RMS level (0..1 of full scale) below which a frame counts as silence.

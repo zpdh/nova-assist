@@ -169,10 +169,18 @@ factory. `CommandRecorder` spawns the capture tool per recording, reads raw
 | **pw-record** | PipeWire native |
 | **arecord** | ALSA |
 
-- `record(seconds)` captures a fixed clip (used for the wake window).
+- `record(seconds)` captures a fixed clip (used for the wake window) into a new
+  file; the caller hands it back with `discard(path)` when it is no longer
+  needed.
 - `record_utterance(max_seconds)` captures a command and stops after
   `silence_seconds` of trailing silence, using a small energy-based endpointer
   (`nova.audio.vad.Endpointer`). It returns `None` when nobody spoke.
+
+The capture format is fixed at 16 kHz mono 16-bit PCM because whisper.cpp
+requires it; other values of `sample_rate` / `channels` are rejected when the
+config loads. A capture tool that exits early or produces no audio for a few
+seconds raises `AudioError`; whatever it wrote to stderr is included in the
+message (stderr is sunk to a temp file, never an unread pipe).
 
 Settings live in `[audio]` (`NOVA_AUDIO_*` overrides): `backend`,
 `sample_rate`, `channels`, `silence_threshold` (RMS level, 0..1 of full scale),
