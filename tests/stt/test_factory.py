@@ -31,3 +31,8 @@ def test_factory_rejects_unknown_backend():
 def test_config_validated_rejects_unknown_backend():
     with pytest.raises(ValueError, match="unknown stt backend"):
         SttConfig(backend="nope").validated()
+
+
+def test_config_validated_rejects_unknown_device():
+    with pytest.raises(ValueError, match="unknown stt device"):
+        SttConfig(device="gpu").validated()

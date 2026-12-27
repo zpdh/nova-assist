@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from nova.stt.config import SttConfig
+from nova.stt.config import DEVICE_CPU, SttConfig
 from nova.stt.errors import SttError, SttUnavailable
 from nova.stt.parsing import parse_cli_document
 from nova.stt.types import Transcript
@@ -84,7 +84,7 @@ class WhisperCliTranscriber:
             "-t",
             str(self._config.threads),
         ]
-        if self._config.device == "cpu":
+        if self._config.device == DEVICE_CPU:
             cmd.append("-ng")
 
         return cmd
