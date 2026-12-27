@@ -113,6 +113,29 @@ def test_close_removes_work_dir(fake_script):
     recorder.close()  # idempotent
 
 
+def test_each_record_returns_a_new_file(fake_script):
+    recorder = _recorder(fake_script, loud=_SAMPLE_RATE * 2, quiet=0)
+
+    first = recorder.record(0.1)
+    second = recorder.record(0.1)
+
+    assert first != second
+    assert first.is_file()
+    assert second.is_file()
+    recorder.close()
+
+
+def test_discard_removes_one_file(fake_script):
+    recorder = _recorder(fake_script, loud=_SAMPLE_RATE * 2, quiet=0)
+    path = recorder.record(0.1)
+
+    recorder.discard(path)
+
+    assert not path.exists()
+    recorder.discard(path)  # missing files are ignored
+    recorder.close()
+
+
 def test_record_rejects_non_positive_seconds(fake_script):
     recorder = _recorder(fake_script, loud=0, quiet=0)
 

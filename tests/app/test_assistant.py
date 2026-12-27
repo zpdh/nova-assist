@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from nova.app import Assistant, EventListener, State
-from nova.audio import AudioUnavailable
+from nova.audio import AudioConfig, AudioUnavailable, CommandRecorder
 from nova.audio.errors import AudioError
 from nova.audio.wav import write_wav
 from nova.brain import BrainError
@@ -29,6 +29,7 @@ class FakeRecorder:
         self._errors = list(errors)
         self.record_calls: list[float] = []
         self.utterance_calls: list[float] = []
+        self.discarded: list[Path] = []
         self.closed = False
 
     def record(self, seconds: float) -> Path:
@@ -40,6 +41,9 @@ class FakeRecorder:
     def record_utterance(self, max_seconds: float) -> Path | None:
         self.utterance_calls.append(max_seconds)
         return self._utterances.pop(0)
+
+    def discard(self, path: Path) -> None:
+        self.discarded.append(path)
 
     def close(self) -> None:
         self.closed = True
@@ -195,6 +199,7 @@ def test_wake_phrase_alone_captures_command(clip_factory):
 
     assert recorder.utterance_calls == [15.0]
     assert transcriber.paths[-1] == utterance
+    assert utterance in recorder.discarded
     assert brain.seen[0][-1].content == "tell me a joke"
     assert speaker.spoken == ["knock knock"]
     assert listener.events == [
@@ -279,8 +284,49 @@ def test_rolling_window_concatenates_last_two_clips(clip_factory):
     window = transcriber.paths[2]
     assert window.exists()
     assert _frames(window) == _frames(clips[1]) + _frames(clips[2])
+    # Every clip is handed back once it leaves the window.
+    assert recorder.discarded == clips
     assistant.close()
     assert not window.exists()  # work dir removed on close
+
+
+_SEQUENCE_CAPTURE_SCRIPT = """
+import sys
+
+counter_path = sys.argv[1]
+samples = int(sys.argv[2])
+try:
+    n = int(open(counter_path).read())
+except OSError:
+    n = 0
+open(counter_path, "w").write(str(n + 1))
+value = (n + 1).to_bytes(2, "little", signed=True)
+sys.stdout.buffer.write(value * samples)
+sys.stdout.buffer.flush()
+"""
+
+
+def test_rolling_window_uses_distinct_recorded_clips(tmp_path, fake_script):
+    # Regression: the real recorder must hand out a new file per clip, or the
+    # window would concatenate the newest clip with itself.
+    capture = fake_script("sequence-capture", _SEQUENCE_CAPTURE_SCRIPT)
+    counter = tmp_path / "counter.txt"
+    recorder = CommandRecorder(
+        AudioConfig(),
+        argv=[str(capture), str(counter), str(_SAMPLE_RATE)],
+    )
+    transcriber = FakeTranscriber(["unrelated", "hey nova stop"])
+    assistant = _assistant(recorder, transcriber, wake_window_seconds=2.0)
+
+    assistant.step()
+
+    window = transcriber.paths[1]
+    assert transcriber.paths[0] != window
+    with wave.open(str(window), "rb") as wav_file:
+        assert wav_file.getnframes() == 2 * _SAMPLE_RATE
+        frames = wav_file.readframes(wav_file.getnframes())
+    assert frames == b"\x01\x00" * _SAMPLE_RATE + b"\x02\x00" * _SAMPLE_RATE
+    assistant.close()
 
 
 def test_misspelled_wake_phrase_still_answers(clip_factory):
