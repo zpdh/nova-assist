@@ -21,14 +21,15 @@ def fake_script(tmp_path: Path) -> Callable[[str, str], Path]:
 
     def write(name: str, body: str) -> Path:
         script = tmp_path / f"{name}.py"
-        script.write_text(body, encoding="utf-8")
         if sys.platform == "win32":
+            script.write_text(body, encoding="utf-8")
             shim = tmp_path / f"{name}.cmd"
             shim.write_text(
                 f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n',
                 encoding="utf-8",
             )
             return shim
+        script.write_text(f"#!/usr/bin/env python3\n{body}", encoding="utf-8")
         script.chmod(script.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
         return script
 
