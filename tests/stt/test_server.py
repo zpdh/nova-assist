@@ -7,7 +7,6 @@ needed. The subprocess is replaced with a fake that simply sleeps.
 from __future__ import annotations
 
 import json
-import stat
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -50,12 +49,16 @@ def fake_server():
     server.shutdown()
 
 
-def _fake_server_binary(tmp_path: Path) -> Path:
+_FAKE_SERVER = """
+import time
+
+time.sleep(120)
+"""
+
+
+def _fake_server_binary(fake_script) -> Path:
     """A stand-in process that stays alive (it just sleeps)."""
-    script = tmp_path / "fake-whisper-server"
-    script.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(120)\n")
-    script.chmod(script.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
-    return script
+    return fake_script("fake-whisper-server", _FAKE_SERVER)
 
 
 def _config(tmp_path: Path, binary: Path, port: int) -> SttConfig:
@@ -64,8 +67,8 @@ def _config(tmp_path: Path, binary: Path, port: int) -> SttConfig:
     return SttConfig(backend=BACKEND_SERVER, server_path=binary, model_path=model, server_port=port)
 
 
-def test_transcribes_against_running_server(tmp_path, fake_server):
-    config = _config(tmp_path, _fake_server_binary(tmp_path), fake_server)
+def test_transcribes_against_running_server(tmp_path, fake_server, fake_script):
+    config = _config(tmp_path, _fake_server_binary(fake_script), fake_server)
     transcriber = WhisperServerTranscriber(config)
     # Pretend the process is already running by pointing at the fake server.
     transcriber._process = _RunningStub()
@@ -78,15 +81,15 @@ def test_transcribes_against_running_server(tmp_path, fake_server):
     assert len(result.segments) == 1
 
 
-def test_missing_audio_raises_unavailable(tmp_path):
-    config = _config(tmp_path, _fake_server_binary(tmp_path), 18000)
+def test_missing_audio_raises_unavailable(tmp_path, fake_script):
+    config = _config(tmp_path, _fake_server_binary(fake_script), 18000)
     transcriber = WhisperServerTranscriber(config)
 
     with pytest.raises(SttUnavailable, match="audio file not found"):
         transcriber.transcribe(tmp_path / "missing.wav")
 
 
-def test_missing_binary_raises_unavailable(tmp_path):
+def test_missing_binary_raises_unavailable(tmp_path, fake_script):
     config = _config(tmp_path, tmp_path / "nope", 18000)
     transcriber = WhisperServerTranscriber(config)
 
@@ -96,8 +99,8 @@ def test_missing_binary_raises_unavailable(tmp_path):
         transcriber.transcribe(wav)
 
 
-def test_missing_model_raises_unavailable(tmp_path):
-    binary = _fake_server_binary(tmp_path)
+def test_missing_model_raises_unavailable(tmp_path, fake_script):
+    binary = _fake_server_binary(fake_script)
     config = SttConfig(backend=BACKEND_SERVER, server_path=binary, model_path=tmp_path / "nope.bin")
     transcriber = WhisperServerTranscriber(config)
 
@@ -107,13 +110,13 @@ def test_missing_model_raises_unavailable(tmp_path):
         transcriber.transcribe(wav)
 
 
-def test_close_is_safe_when_never_started(tmp_path):
-    config = _config(tmp_path, _fake_server_binary(tmp_path), 18000)
+def test_close_is_safe_when_never_started(tmp_path, fake_script):
+    config = _config(tmp_path, _fake_server_binary(fake_script), 18000)
     WhisperServerTranscriber(config).close()  # must not raise
 
 
-def test_context_manager_closes(tmp_path):
-    config = _config(tmp_path, _fake_server_binary(tmp_path), 18000)
+def test_context_manager_closes(tmp_path, fake_script):
+    config = _config(tmp_path, _fake_server_binary(fake_script), 18000)
     with WhisperServerTranscriber(config) as transcriber:
         assert transcriber._process is None
     assert transcriber._process is None
@@ -128,8 +131,8 @@ class _RunningStub:
         return None
 
 
-def test_http_client_is_reused_across_calls(tmp_path, fake_server):
-    config = _config(tmp_path, _fake_server_binary(tmp_path), fake_server)
+def test_http_client_is_reused_across_calls(tmp_path, fake_server, fake_script):
+    config = _config(tmp_path, _fake_server_binary(fake_script), fake_server)
     transcriber = WhisperServerTranscriber(config)
     transcriber._process = _RunningStub()
     client = transcriber._client
@@ -143,8 +146,8 @@ def test_http_client_is_reused_across_calls(tmp_path, fake_server):
     assert not client.is_closed
 
 
-def test_close_closes_http_client(tmp_path):
-    config = _config(tmp_path, _fake_server_binary(tmp_path), 18000)
+def test_close_closes_http_client(tmp_path, fake_script):
+    config = _config(tmp_path, _fake_server_binary(fake_script), 18000)
     transcriber = WhisperServerTranscriber(config)
     client = transcriber._client
 
@@ -154,8 +157,8 @@ def test_close_closes_http_client(tmp_path):
     transcriber.close()  # idempotent
 
 
-def test_retries_with_new_port_on_startup_failure(tmp_path, fake_server, monkeypatch):
-    config = _config(tmp_path, _fake_server_binary(tmp_path), fake_server)
+def test_retries_with_new_port_on_startup_failure(tmp_path, fake_server, fake_script, monkeypatch):
+    config = _config(tmp_path, _fake_server_binary(fake_script), fake_server)
     transcriber = WhisperServerTranscriber(config)
 
     ports_tried: list[int] = []
@@ -191,7 +194,7 @@ def test_retries_with_new_port_on_startup_failure(tmp_path, fake_server, monkeyp
     assert ports_tried[0] != ports_tried[1]
 
 
-def test_does_not_retry_on_non_startup_error(tmp_path, monkeypatch):
+def test_does_not_retry_on_non_startup_error(tmp_path, fake_script, monkeypatch):
     config = _config(tmp_path, tmp_path / "nope", 18000)
     transcriber = WhisperServerTranscriber(config)
 
@@ -203,8 +206,8 @@ def test_does_not_retry_on_non_startup_error(tmp_path, monkeypatch):
         transcriber.transcribe(wav)
 
 
-def test_all_attempts_failing_raises_unavailable(tmp_path, monkeypatch):
-    config = _config(tmp_path, _fake_server_binary(tmp_path), 18000)
+def test_all_attempts_failing_raises_unavailable(tmp_path, fake_script, monkeypatch):
+    config = _config(tmp_path, _fake_server_binary(fake_script), 18000)
     transcriber = WhisperServerTranscriber(config)
 
     monkeypatch.setattr(transcriber, "_start_process", lambda: None)
