@@ -15,12 +15,14 @@ Supported backends:
 from __future__ import annotations
 
 import logging
+import queue
 import shutil
 import subprocess
 import tempfile
+import threading
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import IO, Protocol, runtime_checkable
 
 from nova.audio.config import (
     BACKEND_ARECORD,
@@ -35,6 +37,8 @@ from nova.audio.wav import write_wav
 log = logging.getLogger(__name__)
 
 _PROCESS_STOP_TIMEOUT_S = 5.0
+# Extra time on top of the clip length before a silent capture counts as stalled.
+_STALL_TIMEOUT_S = 5.0
 _BYTES_PER_SAMPLE = 2  # s16le
 
 
@@ -43,7 +47,7 @@ class Recorder(Protocol):
     """Records microphone audio to WAV files."""
 
     def record(self, seconds: float) -> Path:
-        """Record ``seconds`` of audio and return the WAV path."""
+        """Record ``seconds`` of audio and return a new WAV path."""
         ...
 
     def record_utterance(self, max_seconds: float) -> Path | None:
@@ -80,16 +84,16 @@ class CommandRecorder:
         self._counter = 0
 
     def record(self, seconds: float) -> Path:
-        """Record ``seconds`` of audio and return the WAV path."""
+        """Record ``seconds`` of audio and return a new WAV path."""
         if seconds <= 0:
             raise ValueError("seconds must be positive")
         frames = round(seconds * self._config.sample_rate)
         nbytes = frames * _BYTES_PER_SAMPLE * self._config.channels
-        process = self._start()
+        capture = _Capture(self._argv(), nbytes)
         try:
-            pcm = _read_exact(process.stdout, nbytes, process)
+            pcm = capture.read_chunk(seconds + _STALL_TIMEOUT_S)
         finally:
-            self._stop(process)
+            capture.close()
         return self._write("clip", pcm)
 
     def record_utterance(self, max_seconds: float) -> Path | None:
@@ -100,15 +104,16 @@ class CommandRecorder:
             silence_seconds=self._config.silence_seconds,
             max_seconds=max_seconds,
         )
-        process = self._start()
+        capture = _Capture(self._argv(), endpointer.frame_bytes)
         chunks: list[bytes] = []
         try:
             while True:
-                chunks.append(_read_exact(process.stdout, endpointer.frame_bytes, process))
-                if endpointer.feed(chunks[-1]):
+                frame = capture.read_chunk(_STALL_TIMEOUT_S)
+                chunks.append(frame)
+                if endpointer.feed(frame):
                     break
         finally:
-            self._stop(process)
+            capture.close()
         if not endpointer.speech_started:
             return None
         return self._write("utterance", b"".join(chunks))
@@ -123,24 +128,8 @@ class CommandRecorder:
             shutil.rmtree(self._work_dir, ignore_errors=True)
             self._work_dir = None
 
-    def _start(self) -> subprocess.Popen[bytes]:
-        argv = self._argv_override or _build_command(self._config)
-        try:
-            return subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        except OSError as exc:
-            raise AudioUnavailable(f"failed to start audio capture ({argv[0]}): {exc}") from exc
-
-    def _stop(self, process: subprocess.Popen[bytes]) -> None:
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=_PROCESS_STOP_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=_PROCESS_STOP_TIMEOUT_S)
-        for stream in (process.stdout, process.stderr):
-            if stream is not None:
-                stream.close()
+    def _argv(self) -> list[str]:
+        return self._argv_override or _build_command(self._config)
 
     def _write(self, prefix: str, pcm: bytes) -> Path:
         if self._work_dir is None:
@@ -150,40 +139,98 @@ class CommandRecorder:
         return write_wav(path, pcm, self._config.sample_rate, self._config.channels)
 
 
-def _read_exact(
-    stream,
-    nbytes: int,
-    process: subprocess.Popen[bytes],
-) -> bytes:
-    """Read exactly ``nbytes`` from ``stream`` or raise if the process ends first."""
-    chunks: list[bytes] = []
-    remaining = nbytes
-    while remaining > 0:
-        chunk = stream.read(remaining)
-        if not chunk:
-            detail = _failure_detail(process)
+class _Capture:
+    """One running capture process with a stdout reader and a stderr sink.
+
+    stderr goes to an anonymous temp file rather than a pipe: nothing reads it
+    while capturing, and a pipe would block the tool once its buffer filled.
+    """
+
+    def __init__(self, argv: list[str], chunk_bytes: int) -> None:
+        self._chunk_bytes = chunk_bytes
+        self._stderr: IO[bytes] = tempfile.TemporaryFile()
+        try:
+            self._process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=self._stderr)
+        except OSError as exc:
+            self._stderr.close()
+            raise AudioUnavailable(f"failed to start audio capture ({argv[0]}): {exc}") from exc
+        self._reader = _ChunkReader(self._process.stdout, chunk_bytes)
+
+    def read_chunk(self, timeout: float) -> bytes:
+        """Return the next full chunk, or raise if the tool ends or stalls."""
+        chunk = self._reader.get(timeout)
+        if chunk is None or len(chunk) != self._chunk_bytes:
+            detail = self._stderr_text()
             message = "audio capture ended early"
             raise AudioError(f"{message}: {detail}" if detail else message)
-        chunks.append(chunk)
-        remaining -= len(chunk)
-    return b"".join(chunks)
+        return chunk
 
+    def close(self) -> None:
+        process = self._process
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=_PROCESS_STOP_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=_PROCESS_STOP_TIMEOUT_S)
+        self._reader.join(_PROCESS_STOP_TIMEOUT_S)
+        # Close stdout only once the reader is done: closing a buffered stream
+        # that another thread is blocked reading waits for that read to return.
+        if not self._reader.is_alive() and process.stdout is not None:
+            if not process.stdout.closed:
+                process.stdout.close()
+        if not self._stderr.closed:
+            self._stderr.close()
 
-def _failure_detail(process: subprocess.Popen[bytes]) -> str:
-    """Stop a failed capture process and return whatever it wrote to stderr."""
-    if process.poll() is None:
-        process.terminate()
+    def _stderr_text(self) -> str:
         try:
-            process.wait(timeout=_PROCESS_STOP_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=_PROCESS_STOP_TIMEOUT_S)
-    if process.stderr is None or process.stderr.closed:
-        return ""
-    try:
-        return process.stderr.read().decode("utf-8", "replace").strip()
-    except OSError, ValueError:
-        return ""
+            self._stderr.seek(0)
+            return self._stderr.read().decode("utf-8", "replace").strip()
+        except OSError, ValueError:
+            return ""
+
+
+class _ChunkReader:
+    """Reads fixed-size chunks from a pipe in a daemon thread.
+
+    Reading in a thread lets the caller time out when a capture tool stalls
+    instead of blocking the assistant forever.
+    """
+
+    def __init__(self, stream: IO[bytes], chunk_bytes: int) -> None:
+        self._stream = stream
+        self._chunk_bytes = chunk_bytes
+        self._queue: queue.Queue[bytes | None | Exception] = queue.Queue()
+        self._thread = threading.Thread(target=self._run, name="nova-capture-reader", daemon=True)
+        self._thread.start()
+
+    def get(self, timeout: float) -> bytes | None:
+        """Return the next chunk, ``None`` on EOF; raise AudioError on stall."""
+        try:
+            item = self._queue.get(timeout=timeout)
+        except queue.Empty as exc:
+            raise AudioError(f"audio capture stalled for more than {timeout:.0f}s") from exc
+        if isinstance(item, Exception):
+            raise AudioError(f"audio capture failed: {item}") from item
+        return item
+
+    def join(self, timeout: float) -> None:
+        self._thread.join(timeout=timeout)
+
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def _run(self) -> None:
+        try:
+            while True:
+                chunk = self._stream.read(self._chunk_bytes)
+                if not chunk:
+                    self._queue.put(None)
+                    return
+                self._queue.put(chunk)
+        except (OSError, ValueError) as exc:
+            self._queue.put(exc)
 
 
 def _build_command(config: AudioConfig) -> list[str]:

@@ -6,10 +6,12 @@ A fake capture script writes raw 16-bit PCM to stdout, standing in for
 
 from __future__ import annotations
 
+import sys
 import wave
 
 import pytest
 
+from nova.audio import recorder as recorder_mod
 from nova.audio.config import AudioConfig
 from nova.audio.errors import AudioError, AudioUnavailable
 from nova.audio.recorder import CommandRecorder, Recorder, _build_command, build_recorder
@@ -31,6 +33,18 @@ if loud:
 if quiet:
     out.write(b"\\x00\\x00" * (quiet // 2))
 out.flush()
+"""
+
+
+# Fills stderr past a pipe buffer before writing 0.05 s of loud PCM: capture
+# must not deadlock on an unread stderr pipe.
+_NOISY_STDERR_CAPTURE = """
+import sys
+
+sys.stderr.write("x" * 200000)
+sys.stderr.flush()
+sys.stdout.buffer.write(b"\\xff\\x7f" * 800)
+sys.stdout.buffer.flush()
 """
 
 
@@ -133,6 +147,35 @@ def test_discard_removes_one_file(fake_script):
 
     assert not path.exists()
     recorder.discard(path)  # missing files are ignored
+    recorder.close()
+
+
+def test_stalled_capture_raises_audio_error(monkeypatch):
+    monkeypatch.setattr(recorder_mod, "_STALL_TIMEOUT_S", 0.2)
+    argv = [sys.executable, "-c", "import time; time.sleep(30)"]
+    recorder = CommandRecorder(AudioConfig(), argv=argv)
+
+    with pytest.raises(AudioError, match="stalled"):
+        recorder.record(0.1)
+
+
+def test_capture_ending_early_reports_stderr(fake_script):
+    body = "import sys" + chr(10) + 'sys.stderr.write("device is busy")' + chr(10)
+    script = fake_script("failing-capture", body)
+    recorder = CommandRecorder(AudioConfig(), argv=[str(script)])
+
+    with pytest.raises(AudioError, match="ended early: device is busy"):
+        recorder.record(0.5)
+
+
+def test_noisy_stderr_does_not_block_capture(fake_script):
+    script = fake_script("noisy-capture", _NOISY_STDERR_CAPTURE)
+    recorder = CommandRecorder(AudioConfig(), argv=[str(script)])
+
+    path = recorder.record(0.05)
+
+    _, frames = _read_wav(path)
+    assert frames == _LOUD_FRAME * 2 + _LOUD_FRAME[:320]
     recorder.close()
 
 
