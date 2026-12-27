@@ -22,6 +22,7 @@ from nova.audio.config import AudioConfig
 from nova.brain.config import BrainConfig
 from nova.store.config import StoreConfig
 from nova.stt.config import SttConfig
+from nova.tts.config import TtsConfig
 from nova.wake import DEFAULT_THRESHOLD
 
 ENV_PREFIX = "NOVA_"
@@ -80,6 +81,7 @@ class Config:
     brain: BrainConfig = field(default_factory=BrainConfig)
     store: StoreConfig = field(default_factory=StoreConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
+    tts: TtsConfig = field(default_factory=TtsConfig)
 
     @classmethod
     def load(
@@ -111,6 +113,7 @@ class Config:
         brain_raw = raw.get("brain", {})
         store_raw = raw.get("store", {})
         audio_raw = raw.get("audio", {})
+        tts_raw = raw.get("tts", {})
 
         wake = WakeConfig(
             phrase=_env("WAKE_PHRASE", _str_or(wake_raw, "phrase", WakeConfig.phrase)),
@@ -130,12 +133,13 @@ class Config:
         )
         stt = _build_stt_config(stt_raw, config_dir)
         audio = _build_audio_config(audio_raw)
+        tts = _build_tts_config(tts_raw, config_dir)
         store = StoreConfig(
             db_path=_path_env(
                 "STORE_DB_PATH", _path_or(store_raw, "db_path", StoreConfig.db_path, config_dir)
             ),
         )
-        return cls(llm=llm, wake=wake, stt=stt, brain=brain, store=store, audio=audio)
+        return cls(llm=llm, wake=wake, stt=stt, brain=brain, store=store, audio=audio, tts=tts)
 
 
 def _build_stt_config(section: dict, config_dir: Path) -> SttConfig:
@@ -188,6 +192,30 @@ def _build_audio_config(section: dict) -> AudioConfig:
         ),
     )
     return audio.validated()
+
+
+def _build_tts_config(section: dict, config_dir: Path) -> TtsConfig:
+    """Build a :class:`TtsConfig` from TOML values + ``NOVA_TTS_*`` env."""
+    default = TtsConfig()
+    tts = TtsConfig(
+        backend=_env("TTS_BACKEND", _str_or(section, "backend", default.backend)),
+        voice_path=_path_env(
+            "TTS_VOICE_PATH", _path_or(section, "voice_path", default.voice_path, config_dir)
+        ),
+        piper_path=_path_env(
+            "TTS_PIPER_PATH", _command_or(section, "piper_path", default.piper_path)
+        ),
+        player_path=_path_env(
+            "TTS_PLAYER_PATH", _command_or(section, "player_path", default.player_path)
+        ),
+        espeak_path=_path_env(
+            "TTS_ESPEAK_PATH", _command_or(section, "espeak_path", default.espeak_path)
+        ),
+        espeak_voice=_env(
+            "TTS_ESPEAK_VOICE", _str_or(section, "espeak_voice", default.espeak_voice)
+        ),
+    )
+    return tts.validated()
 
 
 def _read_toml(path: Path) -> dict:
@@ -250,6 +278,19 @@ def _path_or(section: dict, key: str, default: Path, base_dir: Path) -> Path:
     return path
 
 
+def _command_or(section: dict, key: str, default: Path) -> Path:
+    """Read ``section[key]`` as a command path, falling back to ``default``.
+
+    Unlike :func:`_path_or`, a relative value is kept as written: a bare name
+    like ``pw-play`` is meant to be looked up on ``PATH``, not next to the
+    config file.
+    """
+    value = section.get(key)
+    if value in (None, ""):
+        return default
+    return Path(str(value))
+
+
 def _int_or(section: dict, key: str, default: int) -> int:
     """Read ``section[key]`` as an int, falling back to ``default``."""
     value = section.get(key, default)
@@ -306,6 +347,7 @@ __all__ = [
     "BrainConfig",
     "StoreConfig",
     "AudioConfig",
+    "TtsConfig",
     "DEFAULT_CONFIG_PATH",
     "DEFAULT_LLM_BASE_URL",
     "DEFAULT_SEARCH_PROVIDER",
