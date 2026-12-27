@@ -12,12 +12,23 @@ Incremental build. Current progress:
 - **I0/I1 — STT GPU proof:** whisper.cpp (Vulkan) builds and runs on the AMD GPU.
   See [`docs/stt-gpu-proof.md`](docs/stt-gpu-proof.md).
 - **I2 — Project skeleton:** package layout, typed config, logging, tests.
+- **I3 — Brain:** OpenAI-compatible chat client, model router, bounded
+  `web_search` tool loop.
+- **I4 — Store:** SQLite sessions and a session service composing brain and
+  history.
+- **I5 — Assistant loop:** wake-phrase matching, microphone capture with
+  end-of-speech detection, spoken replies, and the `python -m nova` app. See
+  [`docs/assistant-loop.md`](docs/assistant-loop.md).
 
 ## Requirements
 
 - Python 3.14
 - For the speech engine (see I0/I1):
   - `sudo dnf install cmake gcc-c++ glslc vulkan-loader-devel spirv-headers-devel glslang`
+- For audio capture: one of `parecord` (pulseaudio-utils), `pw-record`
+  (pipewire-utils), or `arecord` (alsa-utils)
+- For spoken replies: `piper` plus a voice model (default), or `espeak-ng`
+  (lightweight fallback), and an audio player such as `pw-play` (pipewire-utils)
 
 ## Setup
 
@@ -25,6 +36,43 @@ Incremental build. Current progress:
 python -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 ```
+
+For spoken replies with the default backend, download a piper voice into
+`models/piper/` (the `.onnx` model and its `.onnx.json` config):
+
+```bash
+mkdir -p models/piper
+# e.g. from https://huggingface.co/rhasspy/piper-voices
+# en/en_US/lessac/medium/en_US-lessac-medium.onnx (+ .onnx.json)
+```
+
+## Running
+
+```bash
+.venv/bin/python -m nova                 # listen for "hey nova" and answer by voice
+.venv/bin/python -m nova --text          # type questions instead of speaking them
+.venv/bin/python -m nova --silent        # answer in the terminal without speaking
+.venv/bin/python -m nova --session demo  # continue a stored conversation
+```
+
+The terminal shows each step:
+
+```
+Session: 019...
+Listening for "hey nova"...
+You: what time is it
+Thinking...
+Nova: It's ...
+```
+
+Each run starts a new stored session unless `--session ID` resumes one. The
+wake phrase can be followed by the command in the same breath
+("hey nova, what time is it?") or said alone, after which Nova records the
+command until you stop speaking.
+
+If a spoken reply fails (missing voice, player error), the answer still appears
+in the terminal and Nova keeps listening. Missing capture or transcription
+tools are fatal and exit with code `1`.
 
 ## Development
 
@@ -44,17 +92,22 @@ podman build -f containers/test.Containerfile -t nova-test .
 podman run --rm nova-test
 ```
 
+GitHub Actions runs the same lint, format check and hardware-free suite on
+pushes and pull requests (`.github/workflows/ci.yml`).
+
 ## Configuration
 
-- `config.toml` — non-secret defaults (wake phrase, prompt, paths).
+- `config.toml` — non-secret defaults (wake phrase, prompt, paths, audio and
+  speech settings).
 - `.env` — secrets and deployment-specific settings, gitignored. Copy from
   `.env.example`. It is **loaded automatically** (next to `config.toml`) at
   `Config.load`; real environment variables take precedence over it.
 
 The wake phrase is read from `config.toml` and can be overridden by
-`NOVA_WAKE_PHRASE`. The `[stt]` section (`config.toml` / `NOVA_STT_*`) selects
-the speech-to-text backend: `server` (resident model, lower latency) or `cli`.
-LLM settings come from the environment:
+`NOVA_WAKE_PHRASE`; its fuzzy-match threshold by `NOVA_WAKE_THRESHOLD`. The
+`[stt]` section (`config.toml` / `NOVA_STT_*`) selects the speech-to-text
+backend: `server` (resident model, lower latency) or `cli`. LLM settings come
+from the environment:
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
@@ -62,6 +115,10 @@ LLM settings come from the environment:
 | `NOVA_LLM_API_KEY` | yes | — | bearer token |
 | `NOVA_LLM_MODEL` | yes | — | model id to use |
 | `NOVA_LLM_SEARCH_PROVIDER` | no | `tavily` | provider id for the search endpoint |
+
+The `[audio]` section (`NOVA_AUDIO_*`) controls microphone capture and the
+`[tts]` section (`NOVA_TTS_*`) controls spoken replies; both are documented in
+their sections below.
 
 ## Speech-to-text
 
@@ -76,8 +133,6 @@ model, not in engine.
 | **cli** | one `whisper-cli` run per file | includes model load (~80 ms tiny) | tests, batch, fallback, or a quick one-off |
 
 Both return a `Transcript` with the text and optional word-level timings.
-A future `stream` backend (whisper-stream) will serve continuous wake-word
-spotting; the protocol is kept narrow so adding one is not a rewrite.
 
 ### Notes
 
@@ -85,6 +140,59 @@ spotting; the protocol is kept narrow so adding one is not a rewrite.
   `with`). Selecting a port is subject to a probe/bind race, so startup is
   retried up to 3 times with a fresh port before failing.
 - One HTTP client is reused for the server's lifetime.
+
+## Wake phrase
+
+The `nova.wake` module matches the wake phrase against transcribed text, so it
+works with any speech-to-text backend. Matching is case- and
+punctuation-insensitive and fuzzy: a sliding window of words is scored against
+the phrase with `difflib.SequenceMatcher`, and the best window at or above
+`[wake] threshold` (default `0.8`) wins. That accepts small recognition
+misspellings ("hey noba") while rejecting unrelated speech. Anything said
+after the phrase is returned as the command, so "hey nova, what time is it?"
+answers in one go.
+
+The assistant records clips half as long as `wake_window_seconds` (default
+2 s → 1 s clips) and transcribes the newest two clips together, so the window
+rolls forward by one second and the phrase is never cut in half by a clip
+boundary.
+
+## Audio capture
+
+The `nova.audio` package exposes a `Recorder` protocol and a `build_recorder`
+factory. `CommandRecorder` spawns the capture tool per recording, reads raw
+16-bit PCM from its stdout, and writes 16 kHz mono WAV files.
+
+| Backend | Tool |
+|---|---|
+| **parecord** (default) | PulseAudio / pipewire-pulse |
+| **pw-record** | PipeWire native |
+| **arecord** | ALSA |
+
+- `record(seconds)` captures a fixed clip (used for the wake window).
+- `record_utterance(max_seconds)` captures a command and stops after
+  `silence_seconds` of trailing silence, using a small energy-based endpointer
+  (`nova.audio.vad.Endpointer`). It returns `None` when nobody spoke.
+
+Settings live in `[audio]` (`NOVA_AUDIO_*` overrides): `backend`,
+`sample_rate`, `channels`, `silence_threshold` (RMS level, 0..1 of full scale),
+`silence_seconds`, `max_utterance_seconds`, `wake_window_seconds`.
+
+## Voice output
+
+The `nova.tts` package exposes a `Speaker` protocol and a `build_speaker`
+factory, selected by `[tts] backend`:
+
+| Backend | How it speaks | Notes |
+|---|---|---|
+| **piper** (default) | `piper` synthesizes a WAV, `player_path` plays it | local neural TTS; needs a voice model at `voice_path` |
+| **espeak-ng** | `espeak-ng -v <espeak_voice> <text>` | lightweight, robotic, no model to download |
+| **none** | stays silent | `--silent`, tests, headless machines |
+
+Command settings (`piper_path`, `player_path`, `espeak_path`) are command
+names looked up on `PATH`; `voice_path` is resolved relative to `config.toml`.
+A missing binary or voice raises `TtsUnavailable`; the assistant reports the
+error and keeps the answer visible in the terminal.
 
 ## Brain
 
@@ -151,6 +259,14 @@ cannot be opened, logging continues on the console only. `logs/` is gitignored.
 
 ```
 src/nova/       application package
+  audio/        microphone capture (wav helpers, endpointer, command recorder)
+  stt/          speech-to-text (whisper.cpp server / cli)
+  wake.py       fuzzy wake-phrase matching
+  brain/        language model client, tools, router
+  store/        SQLite conversation persistence
+  tts/          spoken replies (piper, espeak-ng, silent)
+  app/          assistant loop, console listener, wiring
+  __main__.py   `python -m nova` entry point
 tests/          pytest suite
 scripts/        build helpers (whisper.cpp Vulkan)
 containers/     optional Podman build + test images
