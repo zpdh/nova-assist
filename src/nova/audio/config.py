@@ -13,14 +13,19 @@ BACKEND_ARECORD = "arecord"
 BACKEND_PWRECORD = "pw-record"
 _BACKENDS = frozenset({BACKEND_PARECORD, BACKEND_ARECORD, BACKEND_PWRECORD})
 
+# whisper.cpp only accepts 16 kHz mono 16-bit PCM, so the capture format is
+# fixed rather than tunable.
+REQUIRED_SAMPLE_RATE = 16000
+REQUIRED_CHANNELS = 1
+
 
 @dataclass(frozen=True)
 class AudioConfig:
     """Settings for microphone capture."""
 
     backend: str = BACKEND_PARECORD
-    sample_rate: int = 16000
-    channels: int = 1
+    sample_rate: int = REQUIRED_SAMPLE_RATE
+    channels: int = REQUIRED_CHANNELS
     # RMS level below which a frame counts as silence (0..1 of full scale).
     silence_threshold: float = 0.02
     # Trailing silence (seconds) that ends a command utterance.
@@ -41,10 +46,16 @@ class AudioConfig:
             raise ValueError(
                 f"unknown audio backend {self.backend!r}; expected one of {sorted(_BACKENDS)}"
             )
-        if self.sample_rate <= 0:
-            raise ValueError(f"sample_rate must be positive, got {self.sample_rate}")
-        if self.channels <= 0:
-            raise ValueError(f"channels must be positive, got {self.channels}")
+        if self.sample_rate != REQUIRED_SAMPLE_RATE:
+            raise ValueError(
+                f"sample_rate must be {REQUIRED_SAMPLE_RATE} "
+                f"(whisper.cpp expects 16 kHz audio), got {self.sample_rate}"
+            )
+        if self.channels != REQUIRED_CHANNELS:
+            raise ValueError(
+                f"channels must be {REQUIRED_CHANNELS} "
+                f"(whisper.cpp expects mono audio), got {self.channels}"
+            )
         if not 0.0 <= self.silence_threshold < 1.0:
             raise ValueError(f"silence_threshold must be in [0, 1), got {self.silence_threshold}")
         for name in ("silence_seconds", "max_utterance_seconds", "wake_window_seconds"):
@@ -59,4 +70,6 @@ __all__ = [
     "BACKEND_PARECORD",
     "BACKEND_ARECORD",
     "BACKEND_PWRECORD",
+    "REQUIRED_SAMPLE_RATE",
+    "REQUIRED_CHANNELS",
 ]

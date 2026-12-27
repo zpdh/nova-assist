@@ -42,8 +42,6 @@ def test_audio_toml_section(tmp_path, monkeypatch):
     cfg_file.write_text(
         "[audio]\n"
         'backend = "arecord"\n'
-        "sample_rate = 8000\n"
-        "channels = 2\n"
         "silence_threshold = 0.05\n"
         "silence_seconds = 0.5\n"
         "max_utterance_seconds = 10.0\n"
@@ -53,8 +51,8 @@ def test_audio_toml_section(tmp_path, monkeypatch):
     cfg = Config.load(path=cfg_file)
 
     assert cfg.audio.backend == "arecord"
-    assert cfg.audio.sample_rate == 8000
-    assert cfg.audio.channels == 2
+    assert cfg.audio.sample_rate == 16000
+    assert cfg.audio.channels == 1
     assert cfg.audio.silence_threshold == 0.05
     assert cfg.audio.silence_seconds == 0.5
     assert cfg.audio.max_utterance_seconds == 10.0
@@ -92,4 +90,24 @@ def test_audio_invalid_threshold_raises(tmp_path, monkeypatch):
     cfg_file.write_text("[audio]\nsilence_threshold = 1.5\n")
 
     with pytest.raises(ValueError, match="silence_threshold"):
+        Config.load(path=cfg_file)
+
+
+def test_audio_rejects_stereo(tmp_path, monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _llm_env(monkeypatch)
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text("[audio]\nchannels = 2\n")
+
+    with pytest.raises(ValueError, match="channels must be 1"):
+        Config.load(path=cfg_file)
+
+
+def test_audio_rejects_other_sample_rate(tmp_path, monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _llm_env(monkeypatch)
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text("[audio]\nsample_rate = 8000\n")
+
+    with pytest.raises(ValueError, match="sample_rate must be 16000"):
         Config.load(path=cfg_file)
