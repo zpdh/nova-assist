@@ -36,6 +36,12 @@ the 2 s window advances by 1 s each time. Any phrase shorter than
 `window - hop` (1 s) is fully contained in some window, regardless of when the
 speaker starts. The first window is the first clip alone.
 
+Each clip is a distinct temporary file; the assistant calls
+`Recorder.discard()` on a clip as soon as it leaves the window (evicted by a
+newer clip, or when the phrase matched) so an always-on loop does not pile up
+files. The concatenated window lives in the assistant's own work directory,
+which is removed on `close()`.
+
 The phrase itself is matched fuzzily in `nova.wake`: a sliding window of
 `len(phrase)` words is scored against the phrase with
 `difflib.SequenceMatcher`; the best window at or above `[wake] threshold`
@@ -49,6 +55,13 @@ until the speaker stops: an energy-based `Endpointer` starts the utterance
 after two voiced 20 ms frames and ends it after `silence_seconds` of trailing
 silence (or the `max_utterance_seconds` cap). If speech never starts it returns
 `None` and the assistant goes back to listening.
+
+Each recording is one capture process. Its stdout is read by a small daemon
+thread so a tool that stops producing audio raises `AudioError` (stall
+timeout) instead of blocking the loop forever, and its stderr goes to an
+anonymous temp file that is read into the error message when the tool exits
+early. The capture format is fixed at 16 kHz mono 16-bit PCM because
+whisper.cpp requires it; other config values are rejected at load time.
 
 ## Speech output
 
@@ -65,8 +78,13 @@ silence (or the `max_utterance_seconds` cap). If speech never starts it returns
 | Failure | Behaviour |
 |---|---|
 | `AudioUnavailable`, `SttUnavailable` | fatal: `run()` propagates, the CLI prints the error and exits `1` |
-| `AudioError`, `SttError` (transient), `BrainError` | reported via `on_error`, the loop keeps listening |
+| `AudioError`, `SttError` (transient), `BrainError` | reported via `on_error`, then the loop waits 1 s (interruptible by `request_stop`) and listens again |
 | `TtsError` / `TtsUnavailable` | reported via `on_error`; the answer stays on screen and the loop continues |
+
+`Assistant.close()` is best effort: a failing closer is logged and the
+remaining resources (recorder, transcriber, speaker, brain, store, work
+directory) are still released. The CLI builds the assistant inside the guarded
+block so nothing leaks if construction fails.
 
 `--text` bypasses the microphone and wake phrase entirely: typed lines go
 through `Assistant.ask()`, so history, brain and speech behave the same as in
@@ -84,8 +102,9 @@ voice mode. That is also the quickest way to try Nova without a microphone.
 
 ## Verification
 
-- `pytest` — unit tests, no hardware: fake recorder/transcriber/speaker drive
-  the loop, fake scripts stand in for the capture tool and TTS binaries.
+- `pytest` — 198 unit tests, no hardware: fake recorder/transcriber/speaker
+  drive the loop, fake scripts stand in for the capture tool and TTS binaries,
+  and one regression test runs the loop against the real `CommandRecorder`.
 - `python -m nova --help` and the config-error path (`exit 2`) are exercised
   from the CLI tests.
 - Not yet exercised live (needs the Fedora host with microphone, whisper.cpp
