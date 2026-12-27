@@ -26,7 +26,7 @@ def build_brain(config: LlmConfig) -> Brain:
     client = ChatClient(config.base_url, config.api_key, config.model)
     search = WebSearchClient(config.base_url, config.api_key, config.search_provider)
     router: ModelRouter = SingleModelRouter(config.model)
-    return Brain(client, router, build_dispatchers(search))
+    return Brain(client, router, build_dispatchers(search), closers=[search.close])
 
 
 __all__ = [
