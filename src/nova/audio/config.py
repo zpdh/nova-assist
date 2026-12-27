@@ -1,0 +1,62 @@
+"""Configuration for the audio capture layer.
+
+Values come from the ``[audio]`` section of ``config.toml`` and can be
+overridden by ``NOVA_AUDIO_*`` environment variables.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+BACKEND_PARECORD = "parecord"
+BACKEND_ARECORD = "arecord"
+BACKEND_PWRECORD = "pw-record"
+_BACKENDS = frozenset({BACKEND_PARECORD, BACKEND_ARECORD, BACKEND_PWRECORD})
+
+
+@dataclass(frozen=True)
+class AudioConfig:
+    """Settings for microphone capture."""
+
+    backend: str = BACKEND_PARECORD
+    sample_rate: int = 16000
+    channels: int = 1
+    # RMS level below which a frame counts as silence (0..1 of full scale).
+    silence_threshold: float = 0.02
+    # Trailing silence (seconds) that ends a command utterance.
+    silence_seconds: float = 0.8
+    # Longest command utterance (seconds) recorded before giving up.
+    max_utterance_seconds: float = 15.0
+    # Rolling window (seconds) used to spot the wake phrase. The assistant
+    # records clips half this long and transcribes the last two together.
+    wake_window_seconds: float = 2.0
+
+    def validated(self) -> AudioConfig:
+        """Return self after checking enumerations and positive ranges.
+
+        Raises:
+            ValueError: if a setting is unknown or out of range.
+        """
+        if self.backend not in _BACKENDS:
+            raise ValueError(
+                f"unknown audio backend {self.backend!r}; expected one of {sorted(_BACKENDS)}"
+            )
+        if self.sample_rate <= 0:
+            raise ValueError(f"sample_rate must be positive, got {self.sample_rate}")
+        if self.channels <= 0:
+            raise ValueError(f"channels must be positive, got {self.channels}")
+        if not 0.0 <= self.silence_threshold < 1.0:
+            raise ValueError(f"silence_threshold must be in [0, 1), got {self.silence_threshold}")
+        for name in ("silence_seconds", "max_utterance_seconds", "wake_window_seconds"):
+            value = getattr(self, name)
+            if value <= 0:
+                raise ValueError(f"{name} must be positive, got {value}")
+        return self
+
+
+__all__ = [
+    "AudioConfig",
+    "BACKEND_PARECORD",
+    "BACKEND_ARECORD",
+    "BACKEND_PWRECORD",
+]
