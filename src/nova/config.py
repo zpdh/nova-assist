@@ -21,6 +21,7 @@ from typing import Literal
 from nova.brain.config import BrainConfig
 from nova.store.config import StoreConfig
 from nova.stt.config import SttConfig
+from nova.wake import DEFAULT_THRESHOLD
 
 ENV_PREFIX = "NOVA_"
 
@@ -53,6 +54,19 @@ class WakeConfig:
     """Wake-word detection settings."""
 
     phrase: str = "hey nova"
+    threshold: float = DEFAULT_THRESHOLD
+
+    def validated(self) -> WakeConfig:
+        """Return self after checking the phrase and threshold range.
+
+        Raises:
+            ValueError: if ``phrase`` is blank or ``threshold`` is outside (0, 1].
+        """
+        if not self.phrase.strip():
+            raise ValueError("wake phrase must not be empty")
+        if not 0.0 < self.threshold <= 1.0:
+            raise ValueError(f"wake threshold must be in (0, 1], got {self.threshold}")
+        return self
 
 
 @dataclass(frozen=True)
@@ -97,7 +111,13 @@ class Config:
 
         wake = WakeConfig(
             phrase=_env("WAKE_PHRASE", _str_or(wake_raw, "phrase", WakeConfig.phrase)),
-        )
+            threshold=float(
+                _env(
+                    "WAKE_THRESHOLD",
+                    str(_float_or(wake_raw, "threshold", WakeConfig.threshold)),
+                )
+            ),
+        ).validated()
         brain = BrainConfig(
             system_prompt=_env(
                 "BRAIN_SYSTEM_PROMPT",
@@ -206,6 +226,12 @@ def _int_or(section: dict, key: str, default: int) -> int:
     """Read ``section[key]`` as an int, falling back to ``default``."""
     value = section.get(key, default)
     return int(value)
+
+
+def _float_or(section: dict, key: str, default: float) -> float:
+    """Read ``section[key]`` as a float, falling back to ``default``."""
+    value = section.get(key, default)
+    return float(value)
 
 
 def _env(suffix: str, default: str) -> str:

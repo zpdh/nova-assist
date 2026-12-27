@@ -166,3 +166,53 @@ def test_brain_system_prompt_env_override(monkeypatch):
     cfg = Config.load(path=Path("/nonexistent/config.toml"))
 
     assert cfg.brain.system_prompt == "env prompt"
+
+
+def test_wake_threshold_default(monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _set_llm_env(monkeypatch)
+
+    cfg = Config.load(path=Path("/nonexistent/config.toml"))
+
+    assert cfg.wake.threshold == 0.8
+
+
+def test_toml_overrides_wake_threshold(tmp_path: Path, monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _set_llm_env(monkeypatch)
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text("[wake]\nthreshold = 0.9\n")
+
+    cfg = Config.load(path=cfg_file)
+
+    assert cfg.wake.threshold == 0.9
+
+
+def test_env_overrides_wake_threshold(monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _set_llm_env(monkeypatch)
+    monkeypatch.setenv(f"{ENV_PREFIX}WAKE_THRESHOLD", "0.7")
+
+    cfg = Config.load(path=Path("/nonexistent/config.toml"))
+
+    assert cfg.wake.threshold == 0.7
+
+
+def test_invalid_wake_threshold_raises(tmp_path: Path, monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _set_llm_env(monkeypatch)
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text("[wake]\nthreshold = 1.5\n")
+
+    with pytest.raises(ValueError, match="wake threshold"):
+        Config.load(path=cfg_file)
+
+
+def test_blank_wake_phrase_raises(tmp_path: Path, monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _set_llm_env(monkeypatch)
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('[wake]\nphrase = "  "\n')
+
+    with pytest.raises(ValueError, match="wake phrase"):
+        Config.load(path=cfg_file)
