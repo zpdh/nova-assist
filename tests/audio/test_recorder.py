@@ -1,0 +1,159 @@
+"""Tests for :class:`nova.audio.recorder.CommandRecorder`.
+
+A fake capture script writes raw 16-bit PCM to stdout, standing in for
+``parecord``/``arecord``/``pw-record`` so no microphone is needed.
+"""
+
+from __future__ import annotations
+
+import wave
+
+import pytest
+
+from nova.audio.config import AudioConfig
+from nova.audio.errors import AudioError, AudioUnavailable
+from nova.audio.recorder import CommandRecorder, Recorder, _build_command, build_recorder
+
+_SAMPLE_RATE = 16000
+_FRAME_BYTES = _SAMPLE_RATE * 20 // 1000 * 2  # 20 ms frame = 640 bytes
+_LOUD_FRAME = b"\xff\x7f" * (_FRAME_BYTES // 2)
+
+# Writes argv[1] bytes of loud (full-scale) PCM followed by argv[2] bytes of
+# silence, then exits. The recorder terminates it once it has read enough.
+_CAPTURE_SCRIPT = """
+import sys
+
+loud = int(sys.argv[1])
+quiet = int(sys.argv[2])
+out = sys.stdout.buffer
+if loud:
+    out.write(b"\\xff\\x7f" * (loud // 2))
+if quiet:
+    out.write(b"\\x00\\x00" * (quiet // 2))
+out.flush()
+"""
+
+
+def _recorder(fake_script, loud: int, quiet: int, **config_overrides) -> CommandRecorder:
+    config = AudioConfig(silence_seconds=0.2, **config_overrides)
+    capture = fake_script("fake-capture", _CAPTURE_SCRIPT)
+    return CommandRecorder(config, argv=[str(capture), str(loud), str(quiet)])
+
+
+def _read_wav(path) -> tuple[tuple[int, int, int], bytes]:
+    with wave.open(str(path), "rb") as wav_file:
+        params = (wav_file.getnchannels(), wav_file.getsampwidth(), wav_file.getframerate())
+        return params, wav_file.readframes(wav_file.getnframes())
+
+
+def test_record_returns_wav_of_requested_length(fake_script):
+    recorder = _recorder(fake_script, loud=_SAMPLE_RATE * 2 * 2, quiet=0)
+
+    path = recorder.record(0.1)
+
+    params, frames = _read_wav(path)
+    assert params == (1, 2, _SAMPLE_RATE)
+    assert frames == _LOUD_FRAME * 5  # 0.1 s at 16 kHz = 5 frames of 20 ms
+    recorder.close()
+
+
+def test_record_utterance_stops_after_trailing_silence(fake_script):
+    # 5 loud frames (0.1 s) then 3 s of silence; 0.2 s of silence (10 frames)
+    # should end the utterance.
+    recorder = _recorder(fake_script, loud=_FRAME_BYTES * 5, quiet=_SAMPLE_RATE * 2 * 3)
+
+    path = recorder.record_utterance(max_seconds=5.0)
+
+    assert path is not None
+    _, frames = _read_wav(path)
+    assert len(frames) == _FRAME_BYTES * 15
+    recorder.close()
+
+
+def test_record_utterance_returns_none_when_nobody_speaks(fake_script):
+    recorder = _recorder(fake_script, loud=0, quiet=_SAMPLE_RATE * 2 * 2)
+
+    assert recorder.record_utterance(max_seconds=0.5) is None
+    recorder.close()
+
+
+def test_record_utterance_caps_at_max_seconds(fake_script):
+    recorder = _recorder(fake_script, loud=_SAMPLE_RATE * 2 * 10, quiet=0)
+
+    path = recorder.record_utterance(max_seconds=0.3)
+
+    assert path is not None
+    _, frames = _read_wav(path)
+    assert len(frames) == _FRAME_BYTES * 15  # 0.3 s at 20 ms per frame
+    recorder.close()
+
+
+def test_capture_ending_early_raises_audio_error(fake_script):
+    recorder = _recorder(fake_script, loud=100, quiet=0)
+
+    with pytest.raises(AudioError, match="ended early"):
+        recorder.record(0.5)
+
+
+def test_missing_binary_raises_audio_unavailable(tmp_path):
+    recorder = CommandRecorder(AudioConfig(), argv=[str(tmp_path / "no-such-capture-tool")])
+
+    with pytest.raises(AudioUnavailable, match="failed to start audio capture"):
+        recorder.record(0.1)
+
+
+def test_close_removes_work_dir(fake_script):
+    recorder = _recorder(fake_script, loud=_SAMPLE_RATE * 2, quiet=0)
+    path = recorder.record(0.1)
+    assert path.is_file()
+
+    recorder.close()
+
+    assert not path.parent.exists()
+    recorder.close()  # idempotent
+
+
+def test_record_rejects_non_positive_seconds(fake_script):
+    recorder = _recorder(fake_script, loud=0, quiet=0)
+
+    with pytest.raises(ValueError, match="positive"):
+        recorder.record(0)
+
+
+def test_build_command_for_each_backend():
+    assert _build_command(AudioConfig(backend="parecord")) == [
+        "parecord",
+        "--rate=16000",
+        "--channels=1",
+        "--format=s16le",
+        "--raw",
+    ]
+    assert _build_command(AudioConfig(backend="arecord")) == [
+        "arecord",
+        "-q",
+        "-t",
+        "raw",
+        "-f",
+        "S16_LE",
+        "-r",
+        "16000",
+        "-c",
+        "1",
+    ]
+    assert _build_command(AudioConfig(backend="pw-record")) == [
+        "pw-record",
+        "--rate",
+        "16000",
+        "--channels",
+        "1",
+        "--format",
+        "s16",
+        "-",
+    ]
+
+
+def test_factory_returns_recorder():
+    result = build_recorder(AudioConfig())
+
+    assert isinstance(result, CommandRecorder)
+    assert isinstance(result, Recorder)
