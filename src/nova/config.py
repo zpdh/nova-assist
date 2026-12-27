@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from nova.audio.config import AudioConfig
 from nova.brain.config import BrainConfig
 from nova.store.config import StoreConfig
 from nova.stt.config import SttConfig
@@ -78,6 +79,7 @@ class Config:
     stt: SttConfig = field(default_factory=SttConfig)
     brain: BrainConfig = field(default_factory=BrainConfig)
     store: StoreConfig = field(default_factory=StoreConfig)
+    audio: AudioConfig = field(default_factory=AudioConfig)
 
     @classmethod
     def load(
@@ -108,15 +110,11 @@ class Config:
         stt_raw = raw.get("stt", {})
         brain_raw = raw.get("brain", {})
         store_raw = raw.get("store", {})
+        audio_raw = raw.get("audio", {})
 
         wake = WakeConfig(
             phrase=_env("WAKE_PHRASE", _str_or(wake_raw, "phrase", WakeConfig.phrase)),
-            threshold=float(
-                _env(
-                    "WAKE_THRESHOLD",
-                    str(_float_or(wake_raw, "threshold", WakeConfig.threshold)),
-                )
-            ),
+            threshold=_env_float("WAKE_THRESHOLD", wake_raw, "threshold", WakeConfig.threshold),
         ).validated()
         brain = BrainConfig(
             system_prompt=_env(
@@ -131,12 +129,13 @@ class Config:
             search_provider=_env("LLM_SEARCH_PROVIDER", DEFAULT_SEARCH_PROVIDER),
         )
         stt = _build_stt_config(stt_raw, config_dir)
+        audio = _build_audio_config(audio_raw)
         store = StoreConfig(
             db_path=_path_env(
                 "STORE_DB_PATH", _path_or(store_raw, "db_path", StoreConfig.db_path, config_dir)
             ),
         )
-        return cls(llm=llm, wake=wake, stt=stt, brain=brain, store=store)
+        return cls(llm=llm, wake=wake, stt=stt, brain=brain, store=store, audio=audio)
 
 
 def _build_stt_config(section: dict, config_dir: Path) -> SttConfig:
@@ -160,6 +159,35 @@ def _build_stt_config(section: dict, config_dir: Path) -> SttConfig:
         ),
     )
     return stt.validated()
+
+
+def _build_audio_config(section: dict) -> AudioConfig:
+    """Build an :class:`AudioConfig` from TOML values + ``NOVA_AUDIO_*`` env."""
+    default = AudioConfig()
+    audio = AudioConfig(
+        backend=_env("AUDIO_BACKEND", _str_or(section, "backend", default.backend)),
+        sample_rate=_env_int("AUDIO_SAMPLE_RATE", section, "sample_rate", default.sample_rate),
+        channels=_env_int("AUDIO_CHANNELS", section, "channels", default.channels),
+        silence_threshold=_env_float(
+            "AUDIO_SILENCE_THRESHOLD", section, "silence_threshold", default.silence_threshold
+        ),
+        silence_seconds=_env_float(
+            "AUDIO_SILENCE_SECONDS", section, "silence_seconds", default.silence_seconds
+        ),
+        max_utterance_seconds=_env_float(
+            "AUDIO_MAX_UTTERANCE_SECONDS",
+            section,
+            "max_utterance_seconds",
+            default.max_utterance_seconds,
+        ),
+        wake_window_seconds=_env_float(
+            "AUDIO_WAKE_WINDOW_SECONDS",
+            section,
+            "wake_window_seconds",
+            default.wake_window_seconds,
+        ),
+    )
+    return audio.validated()
 
 
 def _read_toml(path: Path) -> dict:
@@ -234,6 +262,16 @@ def _float_or(section: dict, key: str, default: float) -> float:
     return float(value)
 
 
+def _env_int(suffix: str, section: dict, key: str, default: int) -> int:
+    """Read ``NOVA_<suffix>`` as an int, falling back to the TOML value."""
+    return int(_env(suffix, str(_int_or(section, key, default))))
+
+
+def _env_float(suffix: str, section: dict, key: str, default: float) -> float:
+    """Read ``NOVA_<suffix>`` as a float, falling back to the TOML value."""
+    return float(_env(suffix, str(_float_or(section, key, default))))
+
+
 def _env(suffix: str, default: str) -> str:
     """Return ``NOVA_<suffix>`` from the environment, else ``default``."""
     value = os.environ.get(ENV_PREFIX + suffix)
@@ -267,6 +305,7 @@ __all__ = [
     "SttConfig",
     "BrainConfig",
     "StoreConfig",
+    "AudioConfig",
     "DEFAULT_CONFIG_PATH",
     "DEFAULT_LLM_BASE_URL",
     "DEFAULT_SEARCH_PROVIDER",
