@@ -133,6 +133,24 @@ def test_tool_failure_is_fed_back(scripted_server):
     brain.close()
 
 
+def test_close_releases_closers(scripted_server):
+    client = ChatClient(
+        f"http://127.0.0.1:{scripted_server.server_address[1]}", "key", "test-model"
+    )
+    closed = []
+    brain = Brain(
+        client,
+        SingleModelRouter("test-model"),
+        {},
+        closers=[lambda: closed.append("search")],
+    )
+
+    brain.close()
+
+    assert client._client.is_closed
+    assert closed == ["search"]
+
+
 def test_tool_loop_is_bounded(scripted_server):
     # Always request a tool; the loop must stop after MAX_TOOL_ROUNDS.
     scripted_server.responses = [_assistant(tool_calls=[_TOOL_CALL])] * (MAX_TOOL_ROUNDS + 2)

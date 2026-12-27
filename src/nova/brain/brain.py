@@ -9,6 +9,7 @@ request/response cycle rather than a framework.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from nova.brain.client import ChatClient, parse_tool_arguments
@@ -34,10 +35,12 @@ class Brain:
         client: ChatClient,
         router: ModelRouter,
         dispatchers: dict[str, Any],
+        closers: Sequence[Callable[[], None]] = (),
     ) -> None:
         self._client = client
         self._router = router
         self._dispatchers = dispatchers
+        self._closers = tuple(closers)
 
     def ask(self, text: str) -> str:
         """Answer a single user message and return the assistant's text."""
@@ -101,8 +104,10 @@ class Brain:
             return f"error: tool {name!r} failed: {exc}"
 
     def close(self) -> None:
-        """Release the chat client's transport."""
+        """Release the chat client's transport and any other owned resources."""
         self._client.close()
+        for closer in self._closers:
+            closer()
 
 
 def _with_turns(result: Completion, generated: list[Message]) -> ChatResult:
