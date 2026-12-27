@@ -53,8 +53,9 @@ def main(argv: list[str] | None = None) -> int:
         config = replace(config, tts=replace(config.tts, backend=BACKEND_NONE))
 
     listener = ConsoleListener(config.wake.phrase)
-    assistant = build_assistant(config, listener, args.session)
+    assistant: Assistant | None = None
     try:
+        assistant = build_assistant(config, listener, args.session)
         print(f"Session: {assistant.session_id}")
         if args.text:
             _run_text(assistant)
@@ -67,7 +68,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"audio error: {exc}", file=sys.stderr)
         return 1
     finally:
-        assistant.close()
+        if assistant is not None:
+            assistant.close()
     return 0
 
 

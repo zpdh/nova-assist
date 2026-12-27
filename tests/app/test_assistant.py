@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from nova.app import Assistant, EventListener, State
+from nova.app import assistant as assistant_mod
 from nova.audio import AudioConfig, AudioUnavailable, CommandRecorder
 from nova.audio.errors import AudioError
 from nova.audio.wav import write_wav
@@ -399,7 +400,8 @@ def test_half_window_hop_follows_config(clip_factory):
     assistant.close()
 
 
-def test_run_reports_transient_errors_and_continues(clip_factory):
+def test_run_reports_transient_errors_and_continues(clip_factory, monkeypatch):
+    monkeypatch.setattr(assistant_mod, "_ERROR_BACKOFF_S", 0.0)
     listener = StoppingListener()
     brain = FakeBrain("ok", errors=[BrainError("gateway down")])
     transcriber = FakeTranscriber(["hey nova hi", "hey nova again"])
@@ -415,7 +417,8 @@ def test_run_reports_transient_errors_and_continues(clip_factory):
     assistant.close()
 
 
-def test_run_reports_transient_audio_error_and_continues(clip_factory):
+def test_run_reports_transient_audio_error_and_continues(clip_factory, monkeypatch):
+    monkeypatch.setattr(assistant_mod, "_ERROR_BACKOFF_S", 0.0)
     listener = StoppingListener()
     recorder = FakeRecorder(
         clips=[clip_factory("c1.wav")],
@@ -471,3 +474,27 @@ def test_close_releases_everything():
     assert transcriber.closed
     assert speaker.closed
     assert closed == ["brain"]
+
+
+def test_close_keeps_releasing_when_a_closer_fails():
+    recorder = FakeRecorder()
+    transcriber = FakeTranscriber()
+    speaker = FakeSpeaker()
+    closed = []
+
+    def broken_closer():
+        raise RuntimeError("boom")
+
+    assistant = _assistant(
+        recorder,
+        transcriber,
+        speaker=speaker,
+        closers=[broken_closer, lambda: closed.append("store")],
+    )
+
+    assistant.close()
+
+    assert recorder.closed
+    assert transcriber.closed
+    assert speaker.closed
+    assert closed == ["store"]
