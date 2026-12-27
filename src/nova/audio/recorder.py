@@ -50,6 +50,10 @@ class Recorder(Protocol):
         """Record until the speaker stops talking; ``None`` if nobody spoke."""
         ...
 
+    def discard(self, path: Path) -> None:
+        """Delete a recorded file once the caller no longer needs it."""
+        ...
+
     def close(self) -> None:
         """Release resources (temporary files)."""
         ...
@@ -73,6 +77,7 @@ class CommandRecorder:
         # tests and custom capture tools).
         self._argv_override = list(argv) if argv is not None else None
         self._work_dir: Path | None = None
+        self._counter = 0
 
     def record(self, seconds: float) -> Path:
         """Record ``seconds`` of audio and return the WAV path."""
@@ -85,7 +90,7 @@ class CommandRecorder:
             pcm = _read_exact(process.stdout, nbytes, process)
         finally:
             self._stop(process)
-        return self._write("clip.wav", pcm)
+        return self._write("clip", pcm)
 
     def record_utterance(self, max_seconds: float) -> Path | None:
         """Record until trailing silence; return ``None`` if no speech was heard."""
@@ -106,7 +111,11 @@ class CommandRecorder:
             self._stop(process)
         if not endpointer.speech_started:
             return None
-        return self._write("utterance.wav", b"".join(chunks))
+        return self._write("utterance", b"".join(chunks))
+
+    def discard(self, path: Path) -> None:
+        """Delete one recorded file (missing files are ignored)."""
+        Path(path).unlink(missing_ok=True)
 
     def close(self) -> None:
         """Remove the temporary directory holding recorded clips (idempotent)."""
@@ -133,10 +142,11 @@ class CommandRecorder:
             if stream is not None:
                 stream.close()
 
-    def _write(self, name: str, pcm: bytes) -> Path:
+    def _write(self, prefix: str, pcm: bytes) -> Path:
         if self._work_dir is None:
             self._work_dir = Path(tempfile.mkdtemp(prefix="nova-audio-"))
-        path = self._work_dir / name
+        self._counter += 1
+        path = self._work_dir / f"{prefix}-{self._counter:04d}.wav"
         return write_wav(path, pcm, self._config.sample_rate, self._config.channels)
 
 

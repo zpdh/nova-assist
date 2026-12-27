@@ -171,15 +171,24 @@ class Assistant:
         """
         self._listener.on_state(State.LISTENING)
         clips: deque[Path] = deque(maxlen=self._window_clips)
-        while True:
-            clips.append(self._recorder.record(self._hop_seconds))
-            window = self._combined_window(list(clips))
-            transcript = self._transcriber.transcribe(window)
-            if transcript.is_empty:
-                continue
-            remainder = match_wake_phrase(transcript.text, self._wake_phrase, self._wake_threshold)
-            if remainder is not None:
-                return remainder.strip()
+        try:
+            while True:
+                clip = self._recorder.record(self._hop_seconds)
+                if len(clips) == self._window_clips:
+                    self._recorder.discard(clips[0])
+                clips.append(clip)
+                window = self._combined_window(list(clips))
+                transcript = self._transcriber.transcribe(window)
+                if transcript.is_empty:
+                    continue
+                remainder = match_wake_phrase(
+                    transcript.text, self._wake_phrase, self._wake_threshold
+                )
+                if remainder is not None:
+                    return remainder.strip()
+        finally:
+            for clip in clips:
+                self._recorder.discard(clip)
 
     def _capture_command(self) -> str | None:
         """Record and transcribe the command after the wake phrase."""
@@ -187,7 +196,10 @@ class Assistant:
         if wav_path is None:
             log.info("no speech detected after the wake phrase")
             return None
-        text = self._transcriber.transcribe(wav_path).text.strip()
+        try:
+            text = self._transcriber.transcribe(wav_path).text.strip()
+        finally:
+            self._recorder.discard(wav_path)
         return text or None
 
     def _combined_window(self, clips: list[Path]) -> Path:
