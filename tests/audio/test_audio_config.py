@@ -1,0 +1,95 @@
+"""Tests for the audio section of :func:`nova.config.Config.load`."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from nova.config import ENV_PREFIX, Config
+
+
+def _clear_nova_env(monkeypatch) -> None:
+    for key in [k for k in os.environ if k.startswith(ENV_PREFIX)]:
+        monkeypatch.delenv(key, raising=False)
+
+
+def _llm_env(monkeypatch) -> None:
+    monkeypatch.setenv(f"{ENV_PREFIX}LLM_API_KEY", "k")
+    monkeypatch.setenv(f"{ENV_PREFIX}LLM_MODEL", "m")
+
+
+def test_audio_defaults(monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _llm_env(monkeypatch)
+
+    cfg = Config.load(path=Path("/nonexistent/config.toml"))
+
+    assert cfg.audio.backend == "parecord"
+    assert cfg.audio.sample_rate == 16000
+    assert cfg.audio.channels == 1
+    assert cfg.audio.silence_threshold == 0.02
+    assert cfg.audio.silence_seconds == 0.8
+    assert cfg.audio.max_utterance_seconds == 15.0
+    assert cfg.audio.wake_window_seconds == 2.0
+
+
+def test_audio_toml_section(tmp_path, monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _llm_env(monkeypatch)
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text(
+        "[audio]\n"
+        'backend = "arecord"\n'
+        "sample_rate = 8000\n"
+        "channels = 2\n"
+        "silence_threshold = 0.05\n"
+        "silence_seconds = 0.5\n"
+        "max_utterance_seconds = 10.0\n"
+        "wake_window_seconds = 3.0\n"
+    )
+
+    cfg = Config.load(path=cfg_file)
+
+    assert cfg.audio.backend == "arecord"
+    assert cfg.audio.sample_rate == 8000
+    assert cfg.audio.channels == 2
+    assert cfg.audio.silence_threshold == 0.05
+    assert cfg.audio.silence_seconds == 0.5
+    assert cfg.audio.max_utterance_seconds == 10.0
+    assert cfg.audio.wake_window_seconds == 3.0
+
+
+def test_audio_env_overrides_toml(tmp_path, monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _llm_env(monkeypatch)
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('[audio]\nbackend = "arecord"\nsilence_seconds = 0.5\n')
+    monkeypatch.setenv(f"{ENV_PREFIX}AUDIO_BACKEND", "pw-record")
+    monkeypatch.setenv(f"{ENV_PREFIX}AUDIO_SILENCE_SECONDS", "1.5")
+
+    cfg = Config.load(path=cfg_file)
+
+    assert cfg.audio.backend == "pw-record"
+    assert cfg.audio.silence_seconds == 1.5
+
+
+def test_audio_unknown_backend_raises(tmp_path, monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _llm_env(monkeypatch)
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('[audio]\nbackend = "microphone-9000"\n')
+
+    with pytest.raises(ValueError, match="unknown audio backend"):
+        Config.load(path=cfg_file)
+
+
+def test_audio_invalid_threshold_raises(tmp_path, monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _llm_env(monkeypatch)
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text("[audio]\nsilence_threshold = 1.5\n")
+
+    with pytest.raises(ValueError, match="silence_threshold"):
+        Config.load(path=cfg_file)
