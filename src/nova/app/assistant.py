@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import math
+import shutil
 import tempfile
 import threading
 from collections import deque
@@ -33,6 +34,10 @@ from nova.tts import Speaker, TtsError
 from nova.wake import match_wake_phrase
 
 log = logging.getLogger(__name__)
+
+# Pause after a transient failure so a persistently broken backend does not
+# spin the loop (interruptible by request_stop).
+_ERROR_BACKOFF_S = 1.0
 
 
 class State(StrEnum):
@@ -120,6 +125,7 @@ class Assistant:
             except (AudioError, SttError, BrainError) as exc:
                 log.warning("assistant step failed: %s", exc)
                 self._listener.on_error(str(exc))
+                self._stop.wait(_ERROR_BACKOFF_S)
 
     def request_stop(self) -> None:
         """Ask :meth:`run` to return after the current step."""
@@ -150,16 +156,24 @@ class Assistant:
         return answer
 
     def close(self) -> None:
-        """Release the recorder, transcriber, speaker and owned resources."""
-        self._recorder.close()
-        self._transcriber.close()
-        self._speaker.close()
-        for closer in self._closers:
-            closer()
+        """Release the recorder, transcriber, speaker and owned resources.
+
+        Best effort: a failing closer is logged and the remaining resources are
+        still released.
+        """
+        closers = (
+            self._recorder.close,
+            self._transcriber.close,
+            self._speaker.close,
+            *self._closers,
+        )
+        for closer in closers:
+            try:
+                closer()
+            except Exception as exc:  # noqa: BLE001 (keep releasing the rest)
+                log.warning("cleanup failed: %s", exc)
         if self._work_dir is not None:
-            for leftover in self._work_dir.iterdir():
-                leftover.unlink(missing_ok=True)
-            self._work_dir.rmdir()
+            shutil.rmtree(self._work_dir, ignore_errors=True)
             self._work_dir = None
 
     # -- internals --------------------------------------------------------
