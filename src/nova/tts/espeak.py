@@ -31,7 +31,7 @@ class EspeakSpeaker:
         if not command_available(self._binary):
             raise TtsUnavailable(f"espeak-ng binary not found: {self._binary}")
         run_command(
-            [str(self._binary), "-v", self._voice, text],
+            [str(self._binary), "-v", self._voice, "--", text],
             label="espeak-ng",
             timeout=_SPEAK_TIMEOUT_S,
         )

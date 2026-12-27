@@ -136,7 +136,16 @@ def test_espeak_speaks_with_configured_voice(tmp_path, fake_script, monkeypatch)
 
     speaker.speak("hi there")
 
-    assert (tmp_path / "espeak.log").read_text() == "-v en-gb hi there"
+    assert (tmp_path / "espeak.log").read_text() == "-v en-gb -- hi there"
+
+
+def test_espeak_passes_text_after_option_separator(tmp_path, fake_script, monkeypatch):
+    monkeypatch.setenv("ESPEAK_LOG", str(tmp_path / "espeak.log"))
+    speaker = _espeak(fake_script)
+
+    speaker.speak("-5 degrees")
+
+    assert (tmp_path / "espeak.log").read_text() == "-v en-us -- -5 degrees"
 
 
 def test_espeak_missing_binary_raises_unavailable(tmp_path, fake_script):
