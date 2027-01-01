@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
 from nova.config import ENV_PREFIX, Config
+from nova.tts.config import default_player_path
 
 
 def _clear_nova_env(monkeypatch) -> None:
@@ -28,7 +30,7 @@ def test_tts_defaults(monkeypatch):
 
     assert cfg.tts.backend == "piper"
     assert cfg.tts.voice_path.name == "en_US-lessac-medium.onnx"
-    assert cfg.tts.player_path == Path("pw-play")
+    assert cfg.tts.player_path == default_player_path()
     assert cfg.tts.espeak_voice == "en-us"
 
 
@@ -78,3 +80,23 @@ def test_tts_unknown_backend_raises(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError, match="unknown tts backend"):
         Config.load(path=cfg_file)
+
+
+def test_default_player_is_platform_specific(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert default_player_path() == Path("winsound")
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert default_player_path() == Path("pw-play")
+
+
+def test_blank_player_path_falls_back_to_platform_default(tmp_path, monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _llm_env(monkeypatch)
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('[tts]\nplayer_path = ""\n')
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    cfg = Config.load(path=cfg_file)
+
+    assert cfg.tts.player_path == Path("winsound")

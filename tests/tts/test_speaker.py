@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from nova.tts import Speaker, build_speaker
+from nova.tts import piper as piper_mod
 from nova.tts.command import command_available
 from nova.tts.config import BACKEND_ESPEAK, BACKEND_NONE, BACKEND_PIPER, TtsConfig
 from nova.tts.errors import TtsError, TtsUnavailable
@@ -90,6 +91,27 @@ def test_piper_blank_text_is_a_noop(tmp_path, fake_script, monkeypatch):
 
     assert not (tmp_path / "piper.log").exists()
     assert not (tmp_path / "player.log").exists()
+
+
+def test_piper_plays_through_winsound_on_windows(tmp_path, fake_script, monkeypatch):
+    played = []
+    monkeypatch.setattr(piper_mod, "is_windows", lambda: True)
+    monkeypatch.setattr(piper_mod, "_play_winsound", played.append)
+    speaker = _piper(tmp_path, fake_script, monkeypatch, player_path="winsound")
+
+    speaker.speak("hello there")
+
+    assert (tmp_path / "piper.log").read_text() == "hello there"
+    assert [path.name for path in played] == ["speech.wav"]
+    assert not (tmp_path / "player.log").exists()  # no external player spawned
+
+
+def test_winsound_player_requires_windows(tmp_path, fake_script, monkeypatch):
+    monkeypatch.setattr(piper_mod, "is_windows", lambda: False)
+    speaker = _piper(tmp_path, fake_script, monkeypatch, player_path="winsound")
+
+    with pytest.raises(TtsUnavailable, match="only available on Windows"):
+        speaker.speak("hi")
 
 
 def test_piper_missing_binary_raises_unavailable(tmp_path, fake_script, monkeypatch):

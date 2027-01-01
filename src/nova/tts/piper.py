@@ -1,8 +1,10 @@
 """Piper text-to-speech: synthesize a WAV with ``piper`` and play it.
 
 Piper is a local neural text-to-speech engine. The ``piper`` binary reads text
-from stdin and writes a WAV file; a separate player (``pw-play`` by default)
-sends the WAV to the speakers.
+from stdin and writes a WAV file; a separate player sends the WAV to the
+speakers. The player is an external command (``pw-play`` by default on Linux)
+or the Windows built-in ``winsound`` player, selected with
+``[tts] player_path = "winsound"``.
 """
 
 from __future__ import annotations
@@ -10,12 +12,23 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+from nova.platform import is_windows
 from nova.tts.command import command_available, run_command
-from nova.tts.config import TtsConfig
+from nova.tts.config import PLAYER_WINSOUND, TtsConfig
 from nova.tts.errors import TtsError, TtsUnavailable
 
 _SYNTH_TIMEOUT_S = 60.0
 _PLAY_TIMEOUT_S = 120.0
+
+
+def _play_winsound(wav_path: Path) -> None:
+    """Play a WAV through the Windows built-in player (blocking)."""
+    import winsound
+
+    try:
+        winsound.PlaySound(str(wav_path), winsound.SND_FILENAME)
+    except RuntimeError as exc:
+        raise TtsError(f"winsound could not play {wav_path.name}: {exc}") from exc
 
 
 class PiperSpeaker:
@@ -54,6 +67,9 @@ class PiperSpeaker:
             raise TtsError("piper did not produce a WAV file")
 
     def _play(self, wav_path: Path) -> None:
+        if self._uses_winsound():
+            _play_winsound(wav_path)
+            return
         run_command(
             [str(self._player), str(wav_path)], label="audio player", timeout=_PLAY_TIMEOUT_S
         )
@@ -63,8 +79,14 @@ class PiperSpeaker:
             raise TtsUnavailable(f"piper voice model not found: {self._voice}")
         if not command_available(self._piper):
             raise TtsUnavailable(f"piper binary not found: {self._piper}")
-        if not command_available(self._player):
+        if self._uses_winsound():
+            if not is_windows():
+                raise TtsUnavailable("winsound playback is only available on Windows")
+        elif not command_available(self._player):
             raise TtsUnavailable(f"audio player not found: {self._player}")
+
+    def _uses_winsound(self) -> bool:
+        return self._player == Path(PLAYER_WINSOUND)
 
 
 __all__ = ["PiperSpeaker"]

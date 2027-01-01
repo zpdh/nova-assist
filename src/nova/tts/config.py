@@ -6,16 +6,31 @@ overridden by ``NOVA_TTS_*`` environment variables.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from nova.platform import is_windows
 
 BACKEND_PIPER = "piper"
 BACKEND_ESPEAK = "espeak-ng"
 BACKEND_NONE = "none"
 _BACKENDS = frozenset({BACKEND_PIPER, BACKEND_ESPEAK, BACKEND_NONE})
 
+# Special player value: play piper's WAV with the Windows built-in player
+# (``winsound``) instead of spawning an external player binary.
+PLAYER_WINSOUND = "winsound"
+
 # Repo root: src/nova/tts/config.py -> repo root.
 _REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def default_player_path() -> Path:
+    """Return the player used when none is configured.
+
+    Windows ships a WAV player in the standard library (``winsound``), so no
+    external binary is needed; elsewhere the default is ``pw-play``.
+    """
+    return Path(PLAYER_WINSOUND) if is_windows() else Path("pw-play")
 
 
 @dataclass(frozen=True)
@@ -27,8 +42,9 @@ class TtsConfig:
     voice_path: Path = _REPO_ROOT / "models" / "piper" / "en_US-lessac-medium.onnx"
     # Command names are looked up on PATH; override with a path if needed.
     piper_path: Path = Path("piper")
-    # Audio player for piper's WAV output (pw-play, paplay, aplay, ...).
-    player_path: Path = Path("pw-play")
+    # Audio player for piper's WAV output (pw-play, paplay, aplay, ...), or
+    # "winsound" for the built-in Windows player.
+    player_path: Path = field(default_factory=default_player_path)
     espeak_path: Path = Path("espeak-ng")
     espeak_voice: str = "en-us"
 
@@ -45,4 +61,11 @@ class TtsConfig:
         return self
 
 
-__all__ = ["TtsConfig", "BACKEND_PIPER", "BACKEND_ESPEAK", "BACKEND_NONE"]
+__all__ = [
+    "TtsConfig",
+    "default_player_path",
+    "BACKEND_PIPER",
+    "BACKEND_ESPEAK",
+    "BACKEND_NONE",
+    "PLAYER_WINSOUND",
+]
