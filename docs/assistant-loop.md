@@ -69,9 +69,30 @@ whisper.cpp requires it; other config values are rejected at load time.
 `build_speaker` factory over three backends.
 
 - **piper** (default) — `piper` synthesizes a WAV from text on stdin, then a
-  player (`pw-play` by default) plays it.
+  player plays it: `pw-play` on Linux, or the Windows built-in `winsound`
+  player (`[tts] player_path = "winsound"`), which needs no external binary.
 - **espeak-ng** — one `espeak-ng -v <voice> <text>` call per reply.
 - **none** — silent (`--silent`, tests).
+
+## Platforms
+
+The same code runs on Linux (Fedora/KDE) and Windows 11; only defaults differ,
+resolved at runtime through `nova.platform`:
+
+| Setting | Linux | Windows |
+|---|---|---|
+| `[audio] backend = "auto"` | `parecord` | `ffmpeg` (DirectShow) |
+| `[audio] device` | PulseAudio source (`default` when blank) | DirectShow device name (first one when blank) |
+| `[tts] player_path = ""` | `pw-play` | `winsound` |
+| `[stt]` default binaries | `whisper-cli`, `whisper-server` | `whisper-cli.exe`, `whisper-server.exe` |
+
+`CommandRecorder` resolves the capture command once per recorder, so the
+ffmpeg device listing (a subprocess on Windows when `device` is blank) runs
+once rather than on every wake hop. Closing a capture stops the tool and its
+children together (process group on POSIX, `taskkill /T` on Windows), because
+wrapper scripts holding stdout open would otherwise block the reader thread
+until its join timeout. On Windows the whisper-server port probe skips
+`SO_REUSEADDR`, which would otherwise let a busy port look free.
 
 ## Error policy
 
@@ -102,11 +123,13 @@ voice mode. That is also the quickest way to try Nova without a microphone.
 
 ## Verification
 
-- `pytest` — 198 unit tests, no hardware: fake recorder/transcriber/speaker
+- `pytest` — 224 unit tests, no hardware: fake recorder/transcriber/speaker
   drive the loop, fake scripts stand in for the capture tool and TTS binaries,
   and one regression test runs the loop against the real `CommandRecorder`.
 - `python -m nova --help` and the config-error path (`exit 2`) are exercised
   from the CLI tests.
-- Not yet exercised live (needs the Fedora host with microphone, whisper.cpp
-  build and piper voice): the full spoken round-trip. To try it:
-  `python -m nova` on that host.
+- GitHub Actions runs lint, format and the suite on `ubuntu-latest` and
+  `windows-latest`.
+- Not yet exercised live (needs a microphone, whisper.cpp binaries and a piper
+  voice): the full spoken round-trip. To try it: `python -m nova` on a machine
+  with those tools installed.
