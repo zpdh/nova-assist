@@ -21,7 +21,7 @@ from types import TracebackType
 
 import httpx
 
-from nova.platform import is_windows
+from nova.platform import is_windows, resolve_executable
 from nova.stt.config import DEVICE_CPU, SttConfig
 from nova.stt.errors import SttError, SttTimeout, SttUnavailable
 from nova.stt.parsing import parse_response
@@ -49,7 +49,7 @@ class WhisperServerTranscriber:
 
     def __init__(self, config: SttConfig) -> None:
         self._config = config.validated()
-        self._binary = Path(config.server_path)
+        self._binary = resolve_executable(Path(config.server_path))
         self._model = Path(config.model_path)
         self._host = "127.0.0.1"
         self._port = config.server_port

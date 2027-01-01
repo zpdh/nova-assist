@@ -238,3 +238,6 @@ def test_shipped_config_is_platform_neutral(monkeypatch):
         assert cfg.audio.device == ""
         assert cfg.tts.player == "auto"  # resolved per platform, not pinned
         assert cfg.tts.player_path == Path("pw-play")
+    # Loading the shipped config gives the same values on every platform;
+    # platform-specific choices are resolved when a component is used.
+    assert on_windows == on_linux

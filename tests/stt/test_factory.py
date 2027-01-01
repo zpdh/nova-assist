@@ -38,15 +38,30 @@ def test_config_validated_rejects_unknown_device():
         SttConfig(device="gpu").validated()
 
 
-def test_default_binaries_are_platform_specific(monkeypatch):
+def test_default_binaries_do_not_depend_on_the_platform(monkeypatch):
     import sys
 
-    from nova.stt.config import default_cli_path, default_server_path
+    monkeypatch.setattr(sys, "platform", "win32")
+    on_windows = SttConfig()
+    monkeypatch.setattr(sys, "platform", "linux")
+    on_linux = SttConfig()
+
+    assert on_windows == on_linux
+    assert on_windows.cli_path.name == "whisper-cli"
+    assert on_windows.server_path.name == "whisper-server"
+
+
+def test_transcribers_resolve_the_binary_for_the_platform(monkeypatch):
+    import sys
 
     monkeypatch.setattr(sys, "platform", "win32")
-    assert default_cli_path().name == "whisper-cli.exe"
-    assert default_server_path().name == "whisper-server.exe"
+    cli = WhisperCliTranscriber(SttConfig(backend=BACKEND_CLI))
+    server = WhisperServerTranscriber(SttConfig(backend=BACKEND_SERVER))
+    try:
+        assert cli._binary.name == "whisper-cli.exe"
+        assert server._binary.name == "whisper-server.exe"
+    finally:
+        server.close()
 
     monkeypatch.setattr(sys, "platform", "linux")
-    assert default_cli_path().name == "whisper-cli"
-    assert default_server_path().name == "whisper-server"
+    assert WhisperCliTranscriber(SttConfig(backend=BACKEND_CLI))._binary.name == "whisper-cli"

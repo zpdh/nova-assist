@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import pytest
 
-from nova.platform import executable, is_windows
+from nova.platform import is_windows, resolve_executable
 
 
 def test_is_windows_matches_sys_platform():
@@ -22,10 +23,15 @@ def test_is_windows_follows_sys_platform(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("platform", "expected"),
-    [("win32", "whisper-cli.exe"), ("linux", "whisper-cli"), ("darwin", "whisper-cli")],
+    ("platform", "name", "expected"),
+    [
+        ("win32", "whisper-cli", "whisper-cli.exe"),
+        ("win32", "whisper-cli.exe", "whisper-cli.exe"),
+        ("win32", "fake.cmd", "fake.cmd"),
+        ("linux", "whisper-cli", "whisper-cli"),
+    ],
 )
-def test_executable_appends_exe_only_on_windows(monkeypatch, platform, expected):
+def test_resolve_executable_adds_exe_only_on_windows(monkeypatch, platform, name, expected):
     monkeypatch.setattr(sys, "platform", platform)
 
-    assert executable("whisper-cli") == expected
+    assert resolve_executable(Path("bin") / name) == Path("bin") / expected
