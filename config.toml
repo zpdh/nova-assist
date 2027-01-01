@@ -31,7 +31,8 @@ db_path = "data/nova.db"
 # Windows, PulseAudio on Linux), "parecord" (PipeWire/Pulse), "arecord" (ALSA),
 # "pw-record" (PipeWire native).
 backend = "auto"
-# ffmpeg capture device. Blank picks the first DirectShow audio device on
+# ffmpeg capture device; only the ffmpeg backend uses it (with backend = "auto"
+# that means Windows). Blank picks the first DirectShow audio device on
 # Windows and the default PulseAudio source on Linux. Override with
 # NOVA_AUDIO_DEVICE or set an exact device name here.
 device = ""

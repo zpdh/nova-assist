@@ -51,15 +51,26 @@ class AudioConfig:
     # records clips half this long and transcribes the last two together.
     wake_window_seconds: float = 2.0
 
+    def resolved_backend(self) -> str:
+        """Return the backend for this platform (``auto`` resolves here)."""
+        return default_backend() if self.backend == BACKEND_AUTO else self.backend
+
     def validated(self) -> AudioConfig:
         """Return self after checking enumerations and positive ranges.
 
         Raises:
-            ValueError: if a setting is unknown or out of range.
+            ValueError: if a setting is unknown or out of range, or a device
+                is set for a backend that does not take one.
         """
         if self.backend not in _BACKENDS:
             raise ValueError(
                 f"unknown audio backend {self.backend!r}; expected one of {sorted(_BACKENDS)}"
+            )
+        resolved = self.resolved_backend()
+        if self.device.strip() and resolved != BACKEND_FFMPEG:
+            raise ValueError(
+                f"audio device is only supported by the ffmpeg backend, "
+                f'not {resolved!r}; set backend = "ffmpeg" or clear device'
             )
         if self.sample_rate != REQUIRED_SAMPLE_RATE:
             raise ValueError(

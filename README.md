@@ -242,7 +242,9 @@ process group; `taskkill /T` on Windows), so wrapper scripts cannot keep the
 output pipe open.
 
 The `ffmpeg` backend takes its input device from `[audio] device`
-(`NOVA_AUDIO_DEVICE`). On Windows the value is an exact DirectShow device
+(`NOVA_AUDIO_DEVICE`); it is the only backend that uses a device, so setting
+one with another backend (including `auto` where that resolves to `parecord`)
+is rejected at config load. On Windows the value is an exact DirectShow device
 name; when blank, the first audio device `ffmpeg -list_devices true -f dshow -i dummy`
 reports is used (the list is printed on stderr). On Linux it is a PulseAudio
 source name; blank uses `default`. To find the exact Windows name:

@@ -34,12 +34,10 @@ from typing import IO, Any, Protocol, runtime_checkable
 
 from nova.audio.config import (
     BACKEND_ARECORD,
-    BACKEND_AUTO,
     BACKEND_FFMPEG,
     BACKEND_PARECORD,
     BACKEND_PWRECORD,
     AudioConfig,
-    default_backend,
 )
 from nova.audio.errors import AudioError, AudioUnavailable
 from nova.audio.vad import Endpointer
@@ -398,7 +396,7 @@ class _TailReader:
 
 def _build_command(config: AudioConfig) -> list[str]:
     """Return the capture argv for the configured backend (raw PCM on stdout)."""
-    backend = default_backend() if config.backend == BACKEND_AUTO else config.backend
+    backend = config.resolved_backend()
     rate = str(config.sample_rate)
     channels = str(config.channels)
     if backend == BACKEND_PARECORD:

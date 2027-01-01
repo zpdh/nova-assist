@@ -131,10 +131,31 @@ def test_audio_ffmpeg_device_from_toml(tmp_path, monkeypatch):
 def test_audio_device_env_override(monkeypatch):
     _clear_nova_env(monkeypatch)
     _llm_env(monkeypatch)
+    monkeypatch.setenv(f"{ENV_PREFIX}AUDIO_BACKEND", "ffmpeg")
     monkeypatch.setenv(f"{ENV_PREFIX}AUDIO_DEVICE", "USB Mic")
 
     cfg = Config.load(path=Path("/nonexistent/config.toml"))
 
+    assert cfg.audio.device == "USB Mic"
+
+
+def test_audio_device_requires_ffmpeg_backend(tmp_path, monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _llm_env(monkeypatch)
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('[audio]\nbackend = "parecord"\ndevice = "USB Mic"\n')
+
+    with pytest.raises(ValueError, match="only supported by the ffmpeg backend"):
+        Config.load(path=cfg_file)
+
+    # auto resolves to parecord on Linux, which would silently ignore the device.
+    monkeypatch.setattr(sys, "platform", "linux")
+    cfg_file.write_text('[audio]\ndevice = "USB Mic"\n')
+    with pytest.raises(ValueError, match="only supported by the ffmpeg backend"):
+        Config.load(path=cfg_file)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    cfg = Config.load(path=cfg_file)
     assert cfg.audio.device == "USB Mic"
 
 
