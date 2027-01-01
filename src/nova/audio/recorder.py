@@ -17,15 +17,17 @@ Supported backends:
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
 from collections.abc import Sequence
 from pathlib import Path
-from typing import IO, Protocol, runtime_checkable
+from typing import IO, Any, Protocol, runtime_checkable
 
 from nova.audio.config import (
     BACKEND_ARECORD,
@@ -165,8 +167,13 @@ class _Capture:
     def __init__(self, argv: list[str], chunk_bytes: int) -> None:
         self._chunk_bytes = chunk_bytes
         self._stderr: IO[bytes] = tempfile.TemporaryFile()
+        popen_kwargs: dict[str, Any] = {"stdout": subprocess.PIPE, "stderr": self._stderr}
+        if not is_windows():
+            # Own process group so close() can stop wrapper scripts and their
+            # children together.
+            popen_kwargs["start_new_session"] = True
         try:
-            self._process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=self._stderr)
+            self._process = subprocess.Popen(argv, **popen_kwargs)
         except OSError as exc:
             self._stderr.close()
             raise AudioUnavailable(f"failed to start audio capture ({argv[0]}): {exc}") from exc
@@ -183,13 +190,7 @@ class _Capture:
 
     def close(self) -> None:
         process = self._process
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=_PROCESS_STOP_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=_PROCESS_STOP_TIMEOUT_S)
+        _stop_process_tree(process)
         self._reader.join(_PROCESS_STOP_TIMEOUT_S)
         # Close stdout only once the reader is done: closing a buffered stream
         # that another thread is blocked reading waits for that read to return.
@@ -321,6 +322,59 @@ def _detect_dshow_device() -> str:
             'no ffmpeg DirectShow audio device found; set [audio] device = "<name>"'
         )
     return device
+
+
+def _stop_process_tree(process: subprocess.Popen[bytes]) -> None:
+    """Stop ``process`` and any children it spawned.
+
+    Capture tools can be wrapper scripts (or ``.cmd`` shims) whose child holds
+    stdout open; stopping only the direct child would leave the reader thread
+    blocked on the pipe until its join timeout.
+    """
+    if process.poll() is not None:
+        return
+    if is_windows():
+        _stop_windows_tree(process)
+    else:
+        _stop_posix_group(process)
+
+
+def _stop_windows_tree(process: subprocess.Popen[bytes]) -> None:
+    """Kill the process and its descendants with ``taskkill /T``."""
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+            capture_output=True,
+            timeout=_PROCESS_STOP_TIMEOUT_S,
+            check=False,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        log.debug("taskkill failed for pid %s", process.pid, exc_info=True)
+    try:
+        process.wait(timeout=_PROCESS_STOP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=_PROCESS_STOP_TIMEOUT_S)
+
+
+def _stop_posix_group(process: subprocess.Popen[bytes]) -> None:
+    """Stop the capture's process group (it was started in its own session)."""
+    _signal_group(process.pid, signal.SIGTERM)
+    try:
+        process.wait(timeout=_PROCESS_STOP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        pass
+    # Whatever is left (a child that ignored SIGTERM, or a child outliving the
+    # wrapper) is killed outright; the group is gone once the last one exits.
+    _signal_group(process.pid, signal.SIGKILL)
+    process.wait(timeout=_PROCESS_STOP_TIMEOUT_S)
+
+
+def _signal_group(pgid: int, sig: int) -> None:
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        pass
 
 
 def parse_dshow_audio_device(output: str) -> str | None:

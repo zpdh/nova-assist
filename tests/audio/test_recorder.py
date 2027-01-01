@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 import wave
 
 import pytest
@@ -183,6 +184,32 @@ def test_noisy_stderr_does_not_block_capture(fake_script):
 
     _, frames = _read_wav(path)
     assert frames == _LOUD_FRAME * 2 + _LOUD_FRAME[:320]
+    recorder.close()
+
+
+# Spawns a child that inherits stdout and sleeps, then writes 0.05 s of loud
+# PCM and sleeps too: stopping only the direct child leaves the child holding
+# the pipe open, so the reader thread would block until its join timeout.
+_TREE_CAPTURE = """
+import subprocess, sys, time
+
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+sys.stdout.buffer.write(b"\\xff\\x7f" * 800)
+sys.stdout.buffer.flush()
+time.sleep(60)
+"""
+
+
+def test_close_stops_capture_children(fake_script):
+    script = fake_script("tree-capture", _TREE_CAPTURE)
+    recorder = CommandRecorder(AudioConfig(), argv=[str(script)])
+
+    started = time.monotonic()
+    path = recorder.record(0.05)
+    elapsed = time.monotonic() - started
+
+    assert path.is_file()
+    assert elapsed < 3.0  # the 5 s reader join timeout would show up here
     recorder.close()
 
 
