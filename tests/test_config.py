@@ -216,3 +216,23 @@ def test_blank_wake_phrase_raises(tmp_path: Path, monkeypatch):
 
     with pytest.raises(ValueError, match="wake phrase"):
         Config.load(path=cfg_file)
+
+
+def test_shipped_config_is_platform_neutral(monkeypatch):
+    import sys
+
+    from nova.config import DEFAULT_CONFIG_PATH
+
+    _clear_nova_env(monkeypatch)
+    _set_llm_env(monkeypatch)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    on_windows = Config.load(path=DEFAULT_CONFIG_PATH)
+    monkeypatch.setattr(sys, "platform", "linux")
+    on_linux = Config.load(path=DEFAULT_CONFIG_PATH)
+
+    for cfg in (on_windows, on_linux):
+        assert cfg.audio.backend == "auto"  # resolved per platform, not pinned
+        assert cfg.audio.device == ""
+    assert on_windows.tts.player_path.name == "winsound"
+    assert on_linux.tts.player_path.name == "pw-play"
