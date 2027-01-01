@@ -86,7 +86,12 @@ class Recorder(Protocol):
         ...
 
     def flush(self) -> None:
-        """Drop audio buffered since the last read so the next recording is live."""
+        """Drop audio buffered since the last read so the next recording is live.
+
+        Idempotent, and a no-op before the first recording or after
+        :meth:`close`. Callers must not run it concurrently with
+        :meth:`record` or :meth:`record_utterance`.
+        """
         ...
 
     def close(self) -> None:
@@ -162,7 +167,10 @@ class CommandRecorder:
         Path(path).unlink(missing_ok=True)
 
     def flush(self) -> None:
-        """Drop audio buffered since the last read so the next recording is live."""
+        """Drop audio buffered since the last read so the next recording is live.
+
+        Idempotent; does nothing before the first recording or after close().
+        """
         if self._capture is not None:
             self._capture.flush()
 

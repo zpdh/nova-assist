@@ -296,6 +296,55 @@ def test_flush_drops_buffered_audio(fake_script):
     recorder.close()
 
 
+def test_flush_before_first_record_is_a_noop(fake_script):
+    recorder = _recorder(fake_script, loud=_SAMPLE_RATE * 2 * 2, quiet=0)
+
+    recorder.flush()
+    recorder.flush()
+    path = recorder.record(0.1)
+
+    _, frames = _read_wav(path)
+    assert frames == _LOUD_FRAME * 5
+    recorder.close()
+
+
+def test_flush_after_close_is_a_noop(fake_script):
+    recorder = _recorder(fake_script, loud=_SAMPLE_RATE * 2, quiet=0)
+    recorder.record(0.1)
+
+    recorder.close()
+    recorder.flush()  # does not touch the stopped capture
+
+
+# Stalls on the first run (creates a marker file), then writes one clip:
+# lets a test see that a stalled capture is replaced on the next record.
+_STALL_ONCE = """
+import os, sys, time
+
+marker = sys.argv[1]
+if not os.path.exists(marker):
+    open(marker, "w").close()
+    time.sleep(30)
+sys.stdout.buffer.write(b"\\xff\\x7f" * 800)
+sys.stdout.buffer.flush()
+time.sleep(0.5)
+"""
+
+
+def test_record_restarts_after_a_stall(fake_script, monkeypatch, tmp_path):
+    monkeypatch.setattr(recorder_mod, "_STALL_TIMEOUT_S", 0.2)
+    script = fake_script("stall-once", _STALL_ONCE)
+    recorder = CommandRecorder(AudioConfig(), argv=[str(script), str(tmp_path / "first-run-done")])
+
+    with pytest.raises(AudioError, match="stalled"):
+        recorder.record(0.1)
+    path = recorder.record(0.05)
+
+    _, frames = _read_wav(path)
+    assert frames == _LOUD_FRAME * 2 + _LOUD_FRAME[:320]
+    recorder.close()
+
+
 def test_record_follows_a_continuous_stream(fake_script):
     script = fake_script("tone-capture", _TONE_THEN_LIVE)
     recorder = CommandRecorder(AudioConfig(), argv=[str(script)])
