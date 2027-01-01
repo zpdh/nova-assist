@@ -230,8 +230,9 @@ class CommandRecorder:
         capture = self._capture
         if capture is not None and capture.alive():
             return capture
-        if capture is not None:
-            capture.close()
+        # Clear and close the dead capture before building the replacement, so
+        # a failed restart cannot leave the closed capture referenced.
+        self._drop_capture()
         self._capture = _Capture(self._argv(), self._max_backlog_bytes)
         return self._capture
 
