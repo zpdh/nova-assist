@@ -129,7 +129,9 @@ block so nothing leaks if construction fails.
 
 `--text` bypasses the microphone and wake phrase entirely: typed lines go
 through `Assistant.ask()`, so history, brain and speech behave the same as in
-voice mode. That is also the quickest way to try Nova without a microphone.
+voice mode. It also skips the capture backend (`build_assistant(...,
+microphone=False)`), so text mode works without ffmpeg or a microphone. That is
+also the quickest way to try Nova without a microphone.
 
 ## CLI
 

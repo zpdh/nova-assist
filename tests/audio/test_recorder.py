@@ -19,6 +19,7 @@ from nova.audio.config import AudioConfig
 from nova.audio.errors import AudioError, AudioUnavailable
 from nova.audio.recorder import (
     CommandRecorder,
+    NullRecorder,
     Recorder,
     _build_command,
     build_recorder,
@@ -655,3 +656,15 @@ def test_factory_returns_recorder():
 
     assert isinstance(result, CommandRecorder)
     assert isinstance(result, Recorder)
+
+
+def test_null_recorder_refuses_to_record():
+    recorder = NullRecorder()
+
+    with pytest.raises(AudioUnavailable, match="disabled"):
+        recorder.record(1.0)
+    with pytest.raises(AudioUnavailable, match="disabled"):
+        recorder.record_utterance(1.0)
+    recorder.flush()
+    recorder.close()
+    assert isinstance(recorder, Recorder)

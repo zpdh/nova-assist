@@ -99,6 +99,30 @@ class Recorder(Protocol):
         ...
 
 
+class NullRecorder:
+    """A recorder for text-only runs: capture is never requested.
+
+    Lets the assistant be built without resolving or starting a capture tool,
+    so ``python -m nova --text`` works without ffmpeg or a microphone.
+    """
+
+    def record(self, seconds: float) -> Path:
+        raise AudioUnavailable("microphone capture is disabled")
+
+    def record_utterance(self, max_seconds: float) -> Path | None:
+        raise AudioUnavailable("microphone capture is disabled")
+
+    def discard(self, path: Path) -> None:
+        """Delete one recorded file (missing files are ignored)."""
+        Path(path).unlink(missing_ok=True)
+
+    def flush(self) -> None:
+        """No-op: nothing is buffered."""
+
+    def close(self) -> None:
+        """No-op: nothing to release."""
+
+
 def build_recorder(config: AudioConfig) -> Recorder:
     """Construct the recorder selected by ``config.backend``.
 
@@ -610,4 +634,10 @@ def parse_dshow_audio_device(output: str) -> str | None:
     return None
 
 
-__all__ = ["Recorder", "CommandRecorder", "build_recorder", "parse_dshow_audio_device"]
+__all__ = [
+    "Recorder",
+    "CommandRecorder",
+    "NullRecorder",
+    "build_recorder",
+    "parse_dshow_audio_device",
+]

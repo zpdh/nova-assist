@@ -16,11 +16,12 @@ from nova.audio.config import (
     AudioConfig,
 )
 from nova.audio.errors import AudioError, AudioUnavailable
-from nova.audio.recorder import CommandRecorder, Recorder, build_recorder
+from nova.audio.recorder import CommandRecorder, NullRecorder, Recorder, build_recorder
 
 __all__ = [
     "Recorder",
     "CommandRecorder",
+    "NullRecorder",
     "build_recorder",
     "AudioConfig",
     "AudioError",

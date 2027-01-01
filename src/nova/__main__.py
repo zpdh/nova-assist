@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     listener = ConsoleListener(config.wake.phrase)
     assistant: Assistant | None = None
     try:
-        assistant = build_assistant(config, listener, args.session)
+        assistant = build_assistant(config, listener, args.session, microphone=not args.text)
         print(f"Session: {assistant.session_id}")
         if args.text:
             _run_text(assistant)
