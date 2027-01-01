@@ -147,7 +147,7 @@ also the quickest way to try Nova without a microphone.
 
 ## Verification
 
-- `pytest` — 246 unit tests, no hardware: fake recorder/transcriber/speaker
+- `pytest` — 251 unit tests, no hardware: fake recorder/transcriber/speaker
   drive the loop, fake scripts stand in for the capture tool and TTS binaries,
   and one regression test runs the loop against the real `CommandRecorder`.
 - `python -m nova --help` and the config-error path (`exit 2`) are exercised
