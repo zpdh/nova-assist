@@ -226,20 +226,25 @@ mono WAV files.
 - `record_utterance(max_seconds)` captures a command and stops after
   `silence_seconds` of trailing silence, using a small energy-based endpointer
   (`nova.audio.vad.Endpointer`). It returns `None` when nobody spoke.
-- `flush()` drops audio buffered since the last read. The assistant calls it
-  before listening for the wake phrase so audio from thinking or speaking is
-  never mistaken for the next command.
+- `flush()` drops audio buffered since the last read (idempotent; a no-op
+  before the first clip or after `close()`). The assistant calls it before
+  listening for the wake phrase so audio captured while thinking or speaking
+  is discarded instead of being mistaken for the next command.
 - If the capture tool dies or stalls, the recorder stops it and starts a fresh
   process on the next call.
 
 The capture format is fixed at 16 kHz mono 16-bit PCM because whisper.cpp
 requires it; other values of `sample_rate` / `channels` are rejected when the
 config loads. A capture tool that exits early or produces no audio for a few
-seconds raises `AudioError`; whatever it wrote to stderr is included in the
-message (stderr is sunk to a temp file, never an unread pipe). Closing the
-recorder stops the tool together with any child processes it spawned (POSIX
-process group; `taskkill /T` on Windows), so wrapper scripts cannot keep the
-output pipe open.
+seconds raises `AudioError`; the last few KB of its stderr are included in the
+message (stderr is drained by a thread into a small in-memory tail, never an
+unread pipe). The reader keeps only the newest two seconds of audio when
+nobody is reading, so memory stays bounded while the assistant thinks or
+speaks and the next clip starts from recent audio. Closing the recorder stops
+the tool together with any child processes it spawned (the whole process
+group on POSIX, even after the direct child exits; `taskkill /T` on Windows
+while the parent is alive), so wrapper scripts cannot keep the output pipe
+open.
 
 The `ffmpeg` backend takes its input device from `[audio] device`
 (`NOVA_AUDIO_DEVICE`); it is the only backend that uses a device, so setting

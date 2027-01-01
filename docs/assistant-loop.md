@@ -61,17 +61,22 @@ stream, so wake clips follow each other without gaps (a fresh ffmpeg process on
 Windows takes about half a second to open a DirectShow device, which would
 otherwise drop roughly a third of every wake window). Audio the tool produces
 while the assistant is thinking or speaking is dropped by `Recorder.flush()`
-at the start of `_listen_for_wake()`, so Nova never reacts to its own voice.
-If the tool exits or stops producing audio, the reader raises `AudioError`
-(stall timeout) and the recorder stops the process and starts a fresh one on
-the next call; a dead pipe is never read twice.
+at the start of `_listen_for_wake()`, so stale audio from thinking or speaking
+is discarded before listening resumes (only a block being read at the same
+instant can slip through). If the tool exits or stops producing audio, the
+reader raises `AudioError` (stall timeout) and the recorder stops the process
+and starts a fresh one on the next call; a dead pipe is never read twice.
 
-Its stdout is read by a small daemon thread into a buffer so callers can time
-out instead of blocking the loop forever, and its stderr goes to an anonymous
-temp file that is read into the error message when the tool exits early. The
-capture format is fixed at 16 kHz mono 16-bit PCM because whisper.cpp requires
-it; other config values are rejected at load time. Stopping the process kills
-its children too (process group on POSIX, `taskkill /T` on Windows).
+Its stdout is read by a small daemon thread into a buffer capped at the newest
+two seconds: older backlog is dropped while nobody reads, so memory stays
+bounded and the next clip starts from recent audio. `flush()` bumps an epoch
+and empties the buffer so a block the reader was already fetching cannot land
+after the clear. stderr is drained by another daemon thread that keeps only
+the trailing 4 KB, included in the error message when the tool exits early.
+The capture format is fixed at 16 kHz mono 16-bit PCM because whisper.cpp
+requires it; other config values are rejected at load time. Stopping the
+process kills its children too (the whole process group on POSIX, even after
+the direct child exits; `taskkill /T` on Windows while the parent is alive).
 
 ## Speech output
 
@@ -82,7 +87,8 @@ its children too (process group on POSIX, `taskkill /T` on Windows).
   player plays it: `[tts] player = "auto"` picks the Windows built-in
   `winsound` player on Windows or the `player_path` command (`pw-play` on
   Linux). `player = "builtin"` forces winsound (rejected off Windows at config
-  load); `player = "command"` always runs `player_path`.
+  load); `player = "command"` always runs `player_path`. winsound playback
+  runs on a worker thread and is stopped if it exceeds the play timeout.
 - **espeak-ng** — one `espeak-ng -v <voice> <text>` call per reply.
 - **none** — silent (`--silent`, tests).
 
@@ -135,7 +141,7 @@ voice mode. That is also the quickest way to try Nova without a microphone.
 
 ## Verification
 
-- `pytest` — 229 unit tests, no hardware: fake recorder/transcriber/speaker
+- `pytest` — 246 unit tests, no hardware: fake recorder/transcriber/speaker
   drive the loop, fake scripts stand in for the capture tool and TTS binaries,
   and one regression test runs the loop against the real `CommandRecorder`.
 - `python -m nova --help` and the config-error path (`exit 2`) are exercised
