@@ -52,6 +52,12 @@ _PROCESS_STOP_TIMEOUT_S = 5.0
 # Extra time on top of the clip length before a silent capture counts as stalled.
 _STALL_TIMEOUT_S = 5.0
 _DEVICE_LIST_TIMEOUT_S = 5.0
+# How long an early-exit error waits for the stderr reader to drain the pipe.
+_STDERR_DRAIN_TIMEOUT_S = 1.0
+# Trailing stderr kept for error messages: a long-lived tool may log plenty
+# over a session, so only the newest bytes are retained.
+_STDERR_TAIL_BYTES = 4096
+_STDERR_READ_BYTES = 1024
 _BYTES_PER_SAMPLE = 2  # s16le
 # Granularity of pipe reads; also the most stale audio a flush can leave behind.
 _READ_BLOCK_BYTES = 2048
@@ -207,15 +213,19 @@ class CommandRecorder:
 
 
 class _Capture:
-    """One running capture process with a stdout reader and a stderr sink.
+    """One running capture process with drained stdout and stderr pipes.
 
-    stderr goes to an anonymous temp file rather than a pipe: nothing reads it
-    while capturing, and a pipe would block the tool once its buffer filled.
+    Both pipes are drained by daemon threads: stdout feeds the recorder's
+    bounded buffer, and stderr keeps only its trailing bytes for error
+    messages. A pipe nobody reads would block the tool once its buffer filled,
+    and a temp file or full buffer would grow for the whole session.
     """
 
     def __init__(self, argv: list[str], max_buffer_bytes: int) -> None:
-        self._stderr: IO[bytes] = tempfile.TemporaryFile()
-        popen_kwargs: dict[str, Any] = {"stdout": subprocess.PIPE, "stderr": self._stderr}
+        popen_kwargs: dict[str, Any] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+        }
         if not is_windows():
             # Own process group so close() can stop wrapper scripts and their
             # children together.
@@ -223,9 +233,9 @@ class _Capture:
         try:
             self._process = subprocess.Popen(argv, **popen_kwargs)
         except OSError as exc:
-            self._stderr.close()
             raise AudioUnavailable(f"failed to start audio capture ({argv[0]}): {exc}") from exc
         self._reader = _StreamReader(self._process.stdout, max_buffer_bytes)
+        self._stderr = _TailReader(self._process.stderr)
 
     def alive(self) -> bool:
         """True while the capture process is still running."""
@@ -235,7 +245,10 @@ class _Capture:
         """Return the next ``nbytes`` of PCM, or raise if the tool ends or stalls."""
         data = self._reader.read_exact(nbytes, timeout)
         if data is None:
-            detail = self._stderr_text()
+            # The tool is gone; let the stderr reader finish draining before
+            # building the error message from its tail.
+            self._stderr.join(_STDERR_DRAIN_TIMEOUT_S)
+            detail = self._stderr.text()
             message = "audio capture ended early"
             raise AudioError(f"{message}: {detail}" if detail else message)
         return data
@@ -248,20 +261,16 @@ class _Capture:
         process = self._process
         _stop_process_tree(process)
         self._reader.join(_PROCESS_STOP_TIMEOUT_S)
-        # Close stdout only once the reader is done: closing a buffered stream
-        # that another thread is blocked reading waits for that read to return.
-        if not self._reader.is_alive() and process.stdout is not None:
-            if not process.stdout.closed:
-                process.stdout.close()
-        if not self._stderr.closed:
-            self._stderr.close()
+        self._stderr.join(_PROCESS_STOP_TIMEOUT_S)
+        # Close the pipes only once their readers are done: closing a buffered
+        # stream that another thread is blocked reading waits for that read.
+        _close_if_unread(self._reader, process.stdout)
+        _close_if_unread(self._stderr, process.stderr)
 
-    def _stderr_text(self) -> str:
-        try:
-            self._stderr.seek(0)
-            return self._stderr.read().decode("utf-8", "replace").strip()
-        except OSError, ValueError:
-            return ""
+
+def _close_if_unread(reader: _StreamReader | _TailReader, stream: IO[bytes] | None) -> None:
+    if stream is not None and not reader.is_alive() and not stream.closed:
+        stream.close()
 
 
 class _StreamReader:
@@ -349,6 +358,42 @@ class _StreamReader:
         excess = len(self._buffer) - self._max_buffer_bytes
         if excess > 0:
             del self._buffer[:excess]
+
+
+class _TailReader:
+    """Drains a stream on a daemon thread, keeping only its trailing bytes."""
+
+    def __init__(self, stream: IO[bytes]) -> None:
+        self._stream = stream
+        self._lock = threading.Lock()
+        self._tail = bytearray()
+        self._thread = threading.Thread(target=self._run, name="nova-capture-stderr", daemon=True)
+        self._thread.start()
+
+    def text(self) -> str:
+        """Return the retained tail decoded as UTF-8."""
+        with self._lock:
+            return self._tail.decode("utf-8", "replace").strip()
+
+    def join(self, timeout: float) -> None:
+        self._thread.join(timeout=timeout)
+
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def _run(self) -> None:
+        try:
+            while True:
+                block = self._stream.read1(_STDERR_READ_BYTES)
+                if not block:
+                    return
+                with self._lock:
+                    self._tail.extend(block)
+                    excess = len(self._tail) - _STDERR_TAIL_BYTES
+                    if excess > 0:
+                        del self._tail[:excess]
+        except OSError, ValueError:
+            return
 
 
 def _build_command(config: AudioConfig) -> list[str]:

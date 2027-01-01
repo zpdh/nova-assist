@@ -176,6 +176,28 @@ def test_capture_ending_early_reports_stderr(fake_script):
         recorder.record(0.5)
 
 
+def test_stderr_detail_keeps_only_the_tail(fake_script):
+    body = (
+        "import sys"
+        + chr(10)
+        + 'sys.stderr.write("x" * 20000)'
+        + chr(10)
+        + 'sys.stderr.write("device is busy")'
+        + chr(10)
+        + "sys.stderr.flush()"
+        + chr(10)
+    )
+    script = fake_script("chatty-capture", body)
+    recorder = CommandRecorder(AudioConfig(), argv=[str(script)])
+
+    with pytest.raises(AudioError) as excinfo:
+        recorder.record(0.5)
+
+    message = str(excinfo.value)
+    assert message.endswith("device is busy")
+    assert len(message) < 5000  # only the trailing bytes are kept
+
+
 def test_noisy_stderr_does_not_block_capture(fake_script):
     script = fake_script("noisy-capture", _NOISY_STDERR_CAPTURE)
     recorder = CommandRecorder(AudioConfig(), argv=[str(script)])
