@@ -401,10 +401,10 @@ def _stop_process_tree(process: subprocess.Popen[bytes]) -> None:
 
     Capture tools can be wrapper scripts (or ``.cmd`` shims) whose child holds
     stdout open; stopping only the direct child would leave the reader thread
-    blocked on the pipe until its join timeout.
+    blocked on the pipe until its join timeout. Descendants can outlive the
+    direct child, so the process group (POSIX) or process tree (Windows) is
+    signalled even when the direct child has already exited.
     """
-    if process.poll() is not None:
-        return
     if is_windows():
         _stop_windows_tree(process)
     else:

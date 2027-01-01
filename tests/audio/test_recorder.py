@@ -212,6 +212,34 @@ def test_close_stops_capture_children(fake_script):
     assert elapsed < 3.0  # the 5 s reader join timeout would show up here
 
 
+# Spawns a child that inherits stdout and sleeps, writes 0.05 s of loud PCM,
+# then exits at once: the child alone keeps the pipe open, so only signalling
+# the process group (not the direct child) unblocks the reader.
+_WRAPPER_EXITS_CAPTURE = """
+import subprocess, sys
+
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+sys.stdout.buffer.write(b"\\xff\\x7f" * 800)
+sys.stdout.buffer.flush()
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="taskkill /T needs a live parent; killpg stops orphans on POSIX",
+)
+def test_close_stops_children_after_wrapper_exits(fake_script):
+    script = fake_script("exiting-wrapper", _WRAPPER_EXITS_CAPTURE)
+    recorder = CommandRecorder(AudioConfig(), argv=[str(script)])
+    recorder.record(0.05)
+
+    started = time.monotonic()
+    recorder.close()
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 3.0  # the 5 s reader join timeout would show up here
+
+
 # One second of 0x0001, one second of 0x0002, then 0x0003 forever: lets a test
 # tell buffered audio (1/2) from live audio (3) after flush().
 _TONE_THEN_LIVE = """
