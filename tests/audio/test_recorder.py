@@ -333,7 +333,8 @@ time.sleep(0.5)
 
 
 def test_record_restarts_after_a_stall(fake_script, monkeypatch, tmp_path):
-    monkeypatch.setattr(recorder_mod, "_STALL_TIMEOUT_S", 0.2)
+    # Generous stall timeout so the fake shim's startup cannot race the marker.
+    monkeypatch.setattr(recorder_mod, "_STALL_TIMEOUT_S", 1.0)
     script = fake_script("stall-once", _STALL_ONCE)
     recorder = CommandRecorder(AudioConfig(), argv=[str(script), str(tmp_path / "first-run-done")])
 
