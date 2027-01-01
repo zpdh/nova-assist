@@ -6,6 +6,7 @@ A fake capture script writes raw 16-bit PCM to stdout, standing in for
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import wave
 
@@ -14,7 +15,13 @@ import pytest
 from nova.audio import recorder as recorder_mod
 from nova.audio.config import AudioConfig
 from nova.audio.errors import AudioError, AudioUnavailable
-from nova.audio.recorder import CommandRecorder, Recorder, _build_command, build_recorder
+from nova.audio.recorder import (
+    CommandRecorder,
+    Recorder,
+    _build_command,
+    build_recorder,
+    parse_dshow_audio_device,
+)
 
 _SAMPLE_RATE = 16000
 _FRAME_BYTES = _SAMPLE_RATE * 20 // 1000 * 2  # 20 ms frame = 640 bytes
@@ -216,6 +223,133 @@ def test_build_command_for_each_backend():
         "s16",
         "-",
     ]
+
+
+def test_build_command_for_ffmpeg_on_windows(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    assert _build_command(AudioConfig(backend="ffmpeg", device="Stinger USB")) == [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-f",
+        "dshow",
+        "-i",
+        "audio=Stinger USB",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-f",
+        "s16le",
+        "-acodec",
+        "pcm_s16le",
+        "-",
+    ]
+
+
+def test_build_command_for_ffmpeg_on_linux(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    cmd = _build_command(AudioConfig(backend="ffmpeg"))
+
+    assert cmd[:9] == [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-f",
+        "pulse",
+        "-i",
+        "default",
+    ]
+    assert cmd[-9:] == ["-ac", "1", "-ar", "16000", "-f", "s16le", "-acodec", "pcm_s16le", "-"]
+
+
+def test_auto_backend_resolves_per_platform(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(recorder_mod, "_detect_dshow_device", lambda: "Stinger USB")
+    assert _build_command(AudioConfig(backend="auto"))[0] == "ffmpeg"
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert _build_command(AudioConfig(backend="auto"))[0] == "parecord"
+
+
+_DSHOW_LISTING = """
+[dshow @ 0000] "DirectShow video devices (some may be both video and audio devices)"
+[dshow @ 0000]   "Integrated Webcam"
+[dshow @ 0000]     Alternative name "@device_pnp_\\\\?\\\\usb#vid_0c45"
+[dshow @ 0000] "DirectShow audio devices"
+[dshow @ 0000]   "Microphone (Realtek(R) Audio)"
+[dshow @ 0000]     Alternative name "@device_cm_{33D9A762}"
+[dshow @ 0000]   "Stinger USB"
+[dshow @ 0000]     Alternative name "@device_cm_{33D9A761}"
+"""
+
+
+def test_parse_dshow_audio_device_skips_video_and_alternative_names():
+    assert parse_dshow_audio_device(_DSHOW_LISTING) == "Microphone (Realtek(R) Audio)"
+
+
+def test_parse_dshow_audio_device_returns_none_without_audio_section():
+    output = '[dshow @ 0000] "DirectShow video devices"\n[dshow @ 0000]   "Webcam"\n'
+
+    assert parse_dshow_audio_device(output) is None
+
+
+def test_detect_dshow_device_runs_ffmpeg_listing(monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 1, "", _DSHOW_LISTING)
+
+    monkeypatch.setattr(recorder_mod.subprocess, "run", fake_run)
+
+    assert recorder_mod._detect_dshow_device() == "Microphone (Realtek(R) Audio)"
+    assert seen["cmd"][:4] == ["ffmpeg", "-hide_banner", "-list_devices", "true"]
+
+
+def test_detect_dshow_device_without_devices_raises_unavailable(monkeypatch):
+    monkeypatch.setattr(
+        recorder_mod.subprocess,
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 1, "", "no devices"),
+    )
+
+    with pytest.raises(AudioUnavailable, match="no ffmpeg DirectShow audio device"):
+        recorder_mod._detect_dshow_device()
+
+
+def test_detect_dshow_device_missing_ffmpeg_raises_unavailable(monkeypatch):
+    def fake_run(cmd, **kwargs):
+        raise FileNotFoundError("ffmpeg")
+
+    monkeypatch.setattr(recorder_mod.subprocess, "run", fake_run)
+
+    with pytest.raises(AudioUnavailable, match="failed to run ffmpeg"):
+        recorder_mod._detect_dshow_device()
+
+
+def test_recorder_resolves_the_device_once(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    calls = []
+
+    def fake_detect():
+        calls.append(1)
+        return "Stinger USB"
+
+    monkeypatch.setattr(recorder_mod, "_detect_dshow_device", fake_detect)
+    recorder = CommandRecorder(AudioConfig(backend="ffmpeg"))
+
+    first = recorder._argv()
+    second = recorder._argv()
+
+    assert first == second
+    assert calls == [1]
 
 
 def test_factory_returns_recorder():

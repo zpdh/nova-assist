@@ -170,6 +170,7 @@ def _build_audio_config(section: dict) -> AudioConfig:
     default = AudioConfig()
     audio = AudioConfig(
         backend=_env("AUDIO_BACKEND", _str_or(section, "backend", default.backend)),
+        device=_env("AUDIO_DEVICE", _str_or(section, "device", default.device)),
         sample_rate=_env_int("AUDIO_SAMPLE_RATE", section, "sample_rate", default.sample_rate),
         channels=_env_int("AUDIO_CHANNELS", section, "channels", default.channels),
         silence_threshold=_env_float(

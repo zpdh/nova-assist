@@ -8,10 +8,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from nova.platform import is_windows
+
+BACKEND_AUTO = "auto"
+BACKEND_FFMPEG = "ffmpeg"
 BACKEND_PARECORD = "parecord"
 BACKEND_ARECORD = "arecord"
 BACKEND_PWRECORD = "pw-record"
-_BACKENDS = frozenset({BACKEND_PARECORD, BACKEND_ARECORD, BACKEND_PWRECORD})
+_BACKENDS = frozenset(
+    {BACKEND_AUTO, BACKEND_FFMPEG, BACKEND_PARECORD, BACKEND_ARECORD, BACKEND_PWRECORD}
+)
 
 # whisper.cpp only accepts 16 kHz mono 16-bit PCM, so the capture format is
 # fixed rather than tunable.
@@ -19,13 +25,22 @@ REQUIRED_SAMPLE_RATE = 16000
 REQUIRED_CHANNELS = 1
 
 
+def default_backend() -> str:
+    """Return the backend used for ``auto``: ffmpeg on Windows, parecord elsewhere."""
+    return BACKEND_FFMPEG if is_windows() else BACKEND_PARECORD
+
+
 @dataclass(frozen=True)
 class AudioConfig:
     """Settings for microphone capture."""
 
-    backend: str = BACKEND_PARECORD
+    backend: str = BACKEND_AUTO
     sample_rate: int = REQUIRED_SAMPLE_RATE
     channels: int = REQUIRED_CHANNELS
+    # Capture device for the ffmpeg backend: a DirectShow device name on
+    # Windows (blank picks the first one), a PulseAudio source on Linux
+    # (blank picks the default source).
+    device: str = ""
     # RMS level below which a frame counts as silence (0..1 of full scale).
     silence_threshold: float = 0.02
     # Trailing silence (seconds) that ends a command utterance.
@@ -67,6 +82,9 @@ class AudioConfig:
 
 __all__ = [
     "AudioConfig",
+    "default_backend",
+    "BACKEND_AUTO",
+    "BACKEND_FFMPEG",
     "BACKEND_PARECORD",
     "BACKEND_ARECORD",
     "BACKEND_PWRECORD",

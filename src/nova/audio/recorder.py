@@ -7,15 +7,18 @@ backend simple and keeps stale audio from leaking between recordings.
 
 Supported backends:
 
-- ``parecord``  (PulseAudio / pipewire-pulse)
-- ``arecord``   (ALSA)
-- ``pw-record`` (PipeWire native)
+- ``parecord``  (PulseAudio / pipewire-pulse, Linux)
+- ``arecord``   (ALSA, Linux)
+- ``pw-record`` (PipeWire native, Linux)
+- ``ffmpeg``    (DirectShow on Windows, PulseAudio on Linux)
+- ``auto``      (``ffmpeg`` on Windows, ``parecord`` elsewhere)
 """
 
 from __future__ import annotations
 
 import logging
 import queue
+import re
 import shutil
 import subprocess
 import tempfile
@@ -26,20 +29,26 @@ from typing import IO, Protocol, runtime_checkable
 
 from nova.audio.config import (
     BACKEND_ARECORD,
+    BACKEND_AUTO,
+    BACKEND_FFMPEG,
     BACKEND_PARECORD,
     BACKEND_PWRECORD,
     AudioConfig,
+    default_backend,
 )
 from nova.audio.errors import AudioError, AudioUnavailable
 from nova.audio.vad import Endpointer
 from nova.audio.wav import write_wav
+from nova.platform import is_windows
 
 log = logging.getLogger(__name__)
 
 _PROCESS_STOP_TIMEOUT_S = 5.0
 # Extra time on top of the clip length before a silent capture counts as stalled.
 _STALL_TIMEOUT_S = 5.0
+_DEVICE_LIST_TIMEOUT_S = 5.0
 _BYTES_PER_SAMPLE = 2  # s16le
+_QUOTED = re.compile(r'"([^"]+)"')
 
 
 @runtime_checkable
@@ -80,6 +89,7 @@ class CommandRecorder:
         # ``argv`` overrides the command built from ``config.backend`` (used by
         # tests and custom capture tools).
         self._argv_override = list(argv) if argv is not None else None
+        self._argv_cache: list[str] | None = None
         self._work_dir: Path | None = None
         self._counter = 0
 
@@ -129,7 +139,13 @@ class CommandRecorder:
             self._work_dir = None
 
     def _argv(self) -> list[str]:
-        return self._argv_override or _build_command(self._config)
+        if self._argv_override is not None:
+            return self._argv_override
+        # Resolving the command can query ffmpeg for its audio device; do that
+        # once per recorder, not on every one-second wake hop.
+        if self._argv_cache is None:
+            self._argv_cache = _build_command(self._config)
+        return list(self._argv_cache)
 
     def _write(self, prefix: str, pcm: bytes) -> Path:
         if self._work_dir is None:
@@ -235,9 +251,10 @@ class _ChunkReader:
 
 def _build_command(config: AudioConfig) -> list[str]:
     """Return the capture argv for the configured backend (raw PCM on stdout)."""
+    backend = default_backend() if config.backend == BACKEND_AUTO else config.backend
     rate = str(config.sample_rate)
     channels = str(config.channels)
-    if config.backend == BACKEND_PARECORD:
+    if backend == BACKEND_PARECORD:
         return [
             "parecord",
             f"--rate={rate}",
@@ -245,11 +262,88 @@ def _build_command(config: AudioConfig) -> list[str]:
             "--format=s16le",
             "--raw",
         ]
-    if config.backend == BACKEND_ARECORD:
+    if backend == BACKEND_ARECORD:
         return ["arecord", "-q", "-t", "raw", "-f", "S16_LE", "-r", rate, "-c", channels]
-    if config.backend == BACKEND_PWRECORD:
+    if backend == BACKEND_PWRECORD:
         return ["pw-record", "--rate", rate, "--channels", channels, "--format", "s16", "-"]
+    if backend == BACKEND_FFMPEG:
+        return _ffmpeg_command(config)
     raise ValueError(f"unknown audio backend {config.backend!r}")
 
 
-__all__ = ["Recorder", "CommandRecorder", "build_recorder"]
+def _ffmpeg_command(config: AudioConfig) -> list[str]:
+    """Return the ffmpeg argv that streams 16-bit PCM to stdout.
+
+    On Windows the input is a DirectShow audio device (named explicitly, or
+    the first one ffmpeg reports); elsewhere it is a PulseAudio source.
+    """
+    device = config.device.strip()
+    if is_windows():
+        source = ["-f", "dshow", "-i", f"audio={device or _detect_dshow_device()}"]
+    else:
+        source = ["-f", "pulse", "-i", device or "default"]
+    return [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        *source,
+        "-ac",
+        str(config.channels),
+        "-ar",
+        str(config.sample_rate),
+        "-f",
+        "s16le",
+        "-acodec",
+        "pcm_s16le",
+        "-",
+    ]
+
+
+def _detect_dshow_device() -> str:
+    """Return the first DirectShow audio device reported by ffmpeg."""
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
+            capture_output=True,
+            text=True,
+            timeout=_DEVICE_LIST_TIMEOUT_S,
+            check=False,
+        )
+    except OSError as exc:
+        raise AudioUnavailable(f"failed to run ffmpeg to list audio devices: {exc}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise AudioUnavailable("ffmpeg timed out listing audio devices") from exc
+    device = parse_dshow_audio_device(result.stderr)
+    if device is None:
+        raise AudioUnavailable(
+            'no ffmpeg DirectShow audio device found; set [audio] device = "<name>"'
+        )
+    return device
+
+
+def parse_dshow_audio_device(output: str) -> str | None:
+    """Return the first audio device name in ``ffmpeg -list_devices`` output.
+
+    ffmpeg prints the list on stderr: a ``DirectShow audio devices`` header
+    followed by quoted device names, each with an indented ``Alternative name``
+    line that is not a device of its own.
+    """
+    in_audio = False
+    for line in output.splitlines():
+        if "DirectShow video devices" in line:
+            in_audio = False
+            continue
+        if "DirectShow audio devices" in line:
+            in_audio = True
+            continue
+        if not in_audio or "Alternative name" in line:
+            continue
+        match = _QUOTED.search(line)
+        if match:
+            return match.group(1)
+    return None
+
+
+__all__ = ["Recorder", "CommandRecorder", "build_recorder", "parse_dshow_audio_device"]
