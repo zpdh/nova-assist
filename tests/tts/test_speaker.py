@@ -162,6 +162,7 @@ def test_winsound_playback_times_out_and_stops(tmp_path, monkeypatch):
         piper_mod._play_winsound(wav)
     assert started.is_set()
     assert stopped.is_set()
+    assert not [t for t in threading.enumerate() if t.name == "nova-winsound"]
 
 
 def test_winsound_failure_raises_tts_error(tmp_path, monkeypatch):

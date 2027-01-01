@@ -18,6 +18,8 @@ from nova.tts.errors import TtsError, TtsUnavailable
 
 _SYNTH_TIMEOUT_S = 60.0
 _PLAY_TIMEOUT_S = 120.0
+# How long a timed-out winsound worker gets to leave PlaySound after stop.
+_WINSOUND_STOP_GRACE_S = 1.0
 
 
 def _play_winsound(wav_path: Path) -> None:
@@ -45,6 +47,9 @@ def _play_winsound(wav_path: Path) -> None:
             winsound.PlaySound(None, 0)
         except RuntimeError:
             pass
+        # Let the worker leave PlaySound so it no longer holds the WAV open
+        # when the caller's temporary directory is removed.
+        worker.join(_WINSOUND_STOP_GRACE_S)
         raise TtsError(f"winsound playback timed out after {_PLAY_TIMEOUT_S:.0f}s")
     if errors:
         raise TtsError(f"winsound could not play {wav_path.name}: {errors[0]}") from errors[0]
@@ -67,7 +72,7 @@ class PiperSpeaker:
         if not text:
             return
         self._check_available()
-        with tempfile.TemporaryDirectory(prefix="nova-tts-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="nova-tts-", ignore_cleanup_errors=True) as tmp:
             wav_path = Path(tmp) / "speech.wav"
             self._synthesize(text, wav_path)
             self._play(wav_path)
