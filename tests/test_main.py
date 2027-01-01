@@ -37,12 +37,13 @@ def wired(monkeypatch):
     """Patch out config loading, logging and assistant construction."""
     config = Config(llm=LlmConfig(api_key="key", model="model"))
     assistant = FakeAssistant()
-    captured = {"config": None, "listener": None, "session": "unset"}
+    captured = {"config": None, "listener": None, "session": "unset", "microphone": "unset"}
 
-    def fake_build(config_arg, listener, session_id=None):
+    def fake_build(config_arg, listener, session_id=None, *, microphone=True):
         captured["config"] = config_arg
         captured["listener"] = listener
         captured["session"] = session_id
+        captured["microphone"] = microphone
         return assistant
 
     monkeypatch.setattr(cli, "setup_logging", lambda: None)
@@ -77,15 +78,17 @@ def test_text_mode_answers_each_typed_line(wired, monkeypatch, capsys):
     assert assistant.asked == ["hello", "world"]
     assert assistant.closed
     assert captured["session"] == "demo"
+    assert captured["microphone"] is False  # text mode never touches capture
     assert "Session: s1" in capsys.readouterr().out
 
 
 def test_voice_mode_runs_the_loop(wired):
-    assistant, _ = wired
+    assistant, captured = wired
 
     assert cli.main([]) == 0
     assert assistant.ran
     assert assistant.closed
+    assert captured["microphone"] is True
 
 
 def test_silent_flag_disables_speech(wired, monkeypatch):

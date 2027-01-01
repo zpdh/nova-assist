@@ -26,9 +26,16 @@ system_prompt = "You are Nova, a concise voice assistant. Answer briefly and dir
 db_path = "data/nova.db"
 
 [audio]
-# Microphone capture backend: "parecord" (PipeWire/Pulse), "arecord" (ALSA),
-# or "pw-record" (PipeWire native).
-backend = "parecord"
+# Microphone capture backend: "auto" picks the platform default ("ffmpeg" on
+# Windows, "parecord" on Linux). Explicit choices: "ffmpeg" (DirectShow on
+# Windows, PulseAudio on Linux), "parecord" (PipeWire/Pulse), "arecord" (ALSA),
+# "pw-record" (PipeWire native).
+backend = "auto"
+# ffmpeg capture device; only the ffmpeg backend uses it (with backend = "auto"
+# that means Windows). Blank picks the first DirectShow audio device on
+# Windows and the default PulseAudio source on Linux. Override with
+# NOVA_AUDIO_DEVICE or set an exact device name here.
+device = ""
 # Capture format is fixed: whisper.cpp only accepts 16 kHz mono 16-bit PCM.
 sample_rate = 16000
 channels = 1
@@ -46,7 +53,12 @@ wake_window_seconds = 2.0
 backend = "piper"
 # Piper voice model (downloaded separately; see README).
 voice_path = "models/piper/en_US-lessac-medium.onnx"
-# Audio player for piper's WAV output (pw-play, paplay, aplay, ...).
-player_path = "pw-play"
+# How piper's WAV is played: "auto" uses the built-in Windows player
+# (winsound) on Windows and player_path elsewhere; "builtin" forces winsound
+# (Windows only); "command" always runs player_path.
+player = "auto"
+# Audio player command for piper's WAV output when player is "command"
+# (default "pw-play"). Command names are looked up on PATH.
+player_path = ""
 # espeak-ng voice, used by the "espeak-ng" backend.
 espeak_voice = "en-us"

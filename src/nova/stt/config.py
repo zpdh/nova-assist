@@ -28,6 +28,9 @@ class SttConfig:
 
     backend: str = BACKEND_SERVER
     model_path: Path = _REPO_ROOT / "models" / "ggml-tiny.en.bin"
+    # Binary paths are resolved for the current platform when used
+    # (``whisper-cli`` becomes ``whisper-cli.exe`` on Windows), so loading a
+    # config does not depend on the platform.
     cli_path: Path = _DEFAULT_BIN_DIR / "whisper-cli"
     server_path: Path = _DEFAULT_BIN_DIR / "whisper-server"
     threads: int = 4
@@ -51,4 +54,10 @@ class SttConfig:
         return self
 
 
-__all__ = ["SttConfig", "BACKEND_SERVER", "BACKEND_CLI", "DEVICE_AUTO", "DEVICE_CPU"]
+__all__ = [
+    "SttConfig",
+    "BACKEND_SERVER",
+    "BACKEND_CLI",
+    "DEVICE_AUTO",
+    "DEVICE_CPU",
+]

@@ -31,6 +31,7 @@ class FakeRecorder:
         self.record_calls: list[float] = []
         self.utterance_calls: list[float] = []
         self.discarded: list[Path] = []
+        self.flush_calls = 0
         self.closed = False
 
     def record(self, seconds: float) -> Path:
@@ -45,6 +46,9 @@ class FakeRecorder:
 
     def discard(self, path: Path) -> None:
         self.discarded.append(path)
+
+    def flush(self) -> None:
+        self.flush_calls += 1
 
     def close(self) -> None:
         self.closed = True
@@ -161,6 +165,16 @@ def _assistant(recorder, transcriber, *, speaker=None, brain=None, listener=None
 
 def test_listener_protocol_is_structural():
     assert isinstance(RecordingListener(), EventListener)
+
+
+def test_listening_starts_from_live_audio(clip_factory):
+    recorder = FakeRecorder(clips=[clip_factory("c1.wav")])
+    transcriber = FakeTranscriber(["hey nova stop"])
+    assistant = _assistant(recorder, transcriber)
+
+    assistant.step()
+
+    assert recorder.flush_calls == 1  # stale audio from before is dropped
 
 
 def test_wake_phrase_with_command_in_same_window_answers_directly(clip_factory):
@@ -292,18 +306,17 @@ def test_rolling_window_concatenates_last_two_clips(clip_factory):
 
 
 _SEQUENCE_CAPTURE_SCRIPT = """
-import sys
+import sys, time
 
-counter_path = sys.argv[1]
-samples = int(sys.argv[2])
-try:
-    n = int(open(counter_path).read())
-except OSError:
-    n = 0
-open(counter_path, "w").write(str(n + 1))
-value = (n + 1).to_bytes(2, "little", signed=True)
-sys.stdout.buffer.write(value * samples)
-sys.stdout.buffer.flush()
+out = sys.stdout.buffer
+samples = int(sys.argv[1])
+for value in (1, 2):
+    out.write(value.to_bytes(2, "little") * samples)
+    out.flush()
+while True:
+    out.write((3).to_bytes(2, "little") * 1600)
+    out.flush()
+    time.sleep(0.1)
 """
 
 
@@ -311,10 +324,9 @@ def test_rolling_window_uses_distinct_recorded_clips(tmp_path, fake_script):
     # Regression: the real recorder must hand out a new file per clip, or the
     # window would concatenate the newest clip with itself.
     capture = fake_script("sequence-capture", _SEQUENCE_CAPTURE_SCRIPT)
-    counter = tmp_path / "counter.txt"
     recorder = CommandRecorder(
         AudioConfig(),
-        argv=[str(capture), str(counter), str(_SAMPLE_RATE)],
+        argv=[str(capture), str(_SAMPLE_RATE)],
     )
     transcriber = FakeTranscriber(["unrelated", "hey nova stop"])
     assistant = _assistant(recorder, transcriber, wake_window_seconds=2.0)

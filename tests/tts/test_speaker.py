@@ -6,11 +6,24 @@ with, so no audio hardware or real engine is needed.
 
 from __future__ import annotations
 
+import sys
+import threading
+import types
+
 import pytest
 
 from nova.tts import Speaker, build_speaker
+from nova.tts import config as tts_config_mod
+from nova.tts import piper as piper_mod
 from nova.tts.command import command_available
-from nova.tts.config import BACKEND_ESPEAK, BACKEND_NONE, BACKEND_PIPER, TtsConfig
+from nova.tts.config import (
+    BACKEND_ESPEAK,
+    BACKEND_NONE,
+    BACKEND_PIPER,
+    PLAYER_BUILTIN,
+    PLAYER_COMMAND,
+    TtsConfig,
+)
 from nova.tts.errors import TtsError, TtsUnavailable
 from nova.tts.espeak import EspeakSpeaker
 from nova.tts.null import NullSpeaker
@@ -51,6 +64,7 @@ def _piper(tmp_path, fake_script, monkeypatch, **overrides) -> PiperSpeaker:
         "backend": BACKEND_PIPER,
         "voice_path": voice,
         "piper_path": fake_script("fake-piper", _FAKE_PIPER),
+        "player": PLAYER_COMMAND,
         "player_path": fake_script("fake-player", _FAKE_PLAYER),
     }
     settings.update(overrides)
@@ -90,6 +104,77 @@ def test_piper_blank_text_is_a_noop(tmp_path, fake_script, monkeypatch):
 
     assert not (tmp_path / "piper.log").exists()
     assert not (tmp_path / "player.log").exists()
+
+
+def test_piper_plays_through_winsound_on_windows(tmp_path, fake_script, monkeypatch):
+    played = []
+    monkeypatch.setattr(tts_config_mod, "is_windows", lambda: True)
+    monkeypatch.setattr(piper_mod, "_play_winsound", played.append)
+    speaker = _piper(tmp_path, fake_script, monkeypatch, player=PLAYER_BUILTIN)
+
+    speaker.speak("hello there")
+
+    assert (tmp_path / "piper.log").read_text() == "hello there"
+    assert [path.name for path in played] == ["speech.wav"]
+    assert not (tmp_path / "player.log").exists()  # no external player spawned
+
+
+def test_builtin_player_is_rejected_off_windows(tmp_path, fake_script, monkeypatch):
+    monkeypatch.setattr(tts_config_mod, "is_windows", lambda: False)
+
+    with pytest.raises(ValueError, match="only available on Windows"):
+        _piper(tmp_path, fake_script, monkeypatch, player=PLAYER_BUILTIN)
+
+
+def test_auto_player_uses_player_path_off_windows(tmp_path, fake_script, monkeypatch):
+    monkeypatch.setattr(tts_config_mod, "is_windows", lambda: False)
+    speaker = _piper(tmp_path, fake_script, monkeypatch, player="auto")
+
+    speaker.speak("hello there")
+
+    assert (tmp_path / "player.log").read_text().endswith("speech.wav")
+
+
+def _fake_winsound(play_sound) -> types.ModuleType:
+    module = types.ModuleType("winsound")
+    module.SND_FILENAME = 1
+    module.PlaySound = play_sound
+    return module
+
+
+def test_winsound_playback_times_out_and_stops(tmp_path, monkeypatch):
+    started = threading.Event()
+    stopped = threading.Event()
+
+    def play_sound(sound, flags):
+        if flags == 0:
+            stopped.set()
+            return
+        started.set()
+        stopped.wait(5)
+
+    monkeypatch.setitem(sys.modules, "winsound", _fake_winsound(play_sound))
+    monkeypatch.setattr(piper_mod, "_PLAY_TIMEOUT_S", 0.05)
+    wav = tmp_path / "speech.wav"
+    wav.write_bytes(b"RIFF")
+
+    with pytest.raises(TtsError, match="timed out"):
+        piper_mod._play_winsound(wav)
+    assert started.is_set()
+    assert stopped.is_set()
+    assert not [t for t in threading.enumerate() if t.name == "nova-winsound"]
+
+
+def test_winsound_failure_raises_tts_error(tmp_path, monkeypatch):
+    def play_sound(sound, flags):
+        raise RuntimeError("no audio device")
+
+    monkeypatch.setitem(sys.modules, "winsound", _fake_winsound(play_sound))
+    wav = tmp_path / "speech.wav"
+    wav.write_bytes(b"RIFF")
+
+    with pytest.raises(TtsError, match="winsound could not play speech.wav: no audio device"):
+        piper_mod._play_winsound(wav)
 
 
 def test_piper_missing_binary_raises_unavailable(tmp_path, fake_script, monkeypatch):

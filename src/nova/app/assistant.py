@@ -183,6 +183,8 @@ class Assistant:
 
         Returns the words spoken after the phrase (empty if nothing followed).
         """
+        # Audio captured while thinking or speaking is stale; start from live.
+        self._recorder.flush()
         self._listener.on_state(State.LISTENING)
         clips: deque[Path] = deque(maxlen=self._window_clips)
         try:

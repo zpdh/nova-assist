@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
+from nova.audio.config import default_backend
 from nova.config import ENV_PREFIX, Config
 
 
@@ -26,7 +28,8 @@ def test_audio_defaults(monkeypatch):
 
     cfg = Config.load(path=Path("/nonexistent/config.toml"))
 
-    assert cfg.audio.backend == "parecord"
+    assert cfg.audio.backend == "auto"
+    assert cfg.audio.device == ""
     assert cfg.audio.sample_rate == 16000
     assert cfg.audio.channels == 1
     assert cfg.audio.silence_threshold == 0.02
@@ -111,3 +114,54 @@ def test_audio_rejects_other_sample_rate(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError, match="sample_rate must be 16000"):
         Config.load(path=cfg_file)
+
+
+def test_audio_ffmpeg_device_from_toml(tmp_path, monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _llm_env(monkeypatch)
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('[audio]\nbackend = "ffmpeg"\ndevice = "Stinger USB"\n')
+
+    cfg = Config.load(path=cfg_file)
+
+    assert cfg.audio.backend == "ffmpeg"
+    assert cfg.audio.device == "Stinger USB"
+
+
+def test_audio_device_env_override(monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _llm_env(monkeypatch)
+    monkeypatch.setenv(f"{ENV_PREFIX}AUDIO_BACKEND", "ffmpeg")
+    monkeypatch.setenv(f"{ENV_PREFIX}AUDIO_DEVICE", "USB Mic")
+
+    cfg = Config.load(path=Path("/nonexistent/config.toml"))
+
+    assert cfg.audio.device == "USB Mic"
+
+
+def test_audio_device_requires_ffmpeg_backend(tmp_path, monkeypatch):
+    _clear_nova_env(monkeypatch)
+    _llm_env(monkeypatch)
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('[audio]\nbackend = "parecord"\ndevice = "USB Mic"\n')
+
+    with pytest.raises(ValueError, match="only supported by the ffmpeg backend"):
+        Config.load(path=cfg_file)
+
+    # auto resolves to parecord on Linux, which would silently ignore the device.
+    monkeypatch.setattr(sys, "platform", "linux")
+    cfg_file.write_text('[audio]\ndevice = "USB Mic"\n')
+    with pytest.raises(ValueError, match="only supported by the ffmpeg backend"):
+        Config.load(path=cfg_file)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    cfg = Config.load(path=cfg_file)
+    assert cfg.audio.device == "USB Mic"
+
+
+def test_default_backend_is_platform_specific(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert default_backend() == "ffmpeg"
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert default_backend() == "parecord"

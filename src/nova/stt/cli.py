@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from nova.platform import resolve_executable
 from nova.stt.config import DEVICE_CPU, SttConfig
 from nova.stt.errors import SttError, SttUnavailable
 from nova.stt.parsing import parse_cli_document
@@ -31,7 +32,7 @@ class WhisperCliTranscriber:
 
     def __init__(self, config: SttConfig) -> None:
         self._config = config.validated()
-        self._binary = Path(config.cli_path)
+        self._binary = resolve_executable(Path(config.cli_path))
         self._model = Path(config.model_path)
 
     def transcribe(self, wav_path: Path) -> Transcript:
