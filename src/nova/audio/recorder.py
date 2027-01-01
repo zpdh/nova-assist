@@ -528,6 +528,10 @@ def _detect_dshow_device() -> str:
             ["ffmpeg", "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
             capture_output=True,
             text=True,
+            # ffmpeg prints UTF-8; the Windows ANSI code page would mangle or
+            # reject non-ASCII device names.
+            encoding="utf-8",
+            errors="replace",
             timeout=_DEVICE_LIST_TIMEOUT_S,
             check=False,
         )

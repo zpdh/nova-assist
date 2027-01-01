@@ -552,12 +552,21 @@ def test_detect_dshow_device_runs_ffmpeg_listing(monkeypatch):
 
     def fake_run(cmd, **kwargs):
         seen["cmd"] = cmd
+        seen["kwargs"] = kwargs
         return subprocess.CompletedProcess(cmd, 1, "", _DSHOW_LISTING)
 
     monkeypatch.setattr(recorder_mod.subprocess, "run", fake_run)
 
     assert recorder_mod._detect_dshow_device() == "Microphone (Realtek(R) Audio)"
     assert seen["cmd"][:4] == ["ffmpeg", "-hide_banner", "-list_devices", "true"]
+    assert seen["kwargs"]["encoding"] == "utf-8"
+    assert seen["kwargs"]["errors"] == "replace"
+
+
+def test_parse_dshow_audio_device_keeps_non_ascii_names():
+    output = '[in#0 @ 0000] "Microfone (Áudio USB)" (audio)\n'
+
+    assert parse_dshow_audio_device(output) == "Microfone (Áudio USB)"
 
 
 def test_detect_dshow_device_without_devices_raises_unavailable(monkeypatch):
