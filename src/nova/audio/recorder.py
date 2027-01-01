@@ -1,9 +1,11 @@
 """Microphone capture through a command-line recorder.
 
-Spawns the capture tool selected by config for each recording, reads raw
+Runs the capture tool selected by config as one long-lived process, reads raw
 16-bit little-endian PCM from its stdout, and writes 16 kHz mono WAV files that
-the speech-to-text backends accept. One process per recording keeps the
-backend simple and keeps stale audio from leaking between recordings.
+the speech-to-text backends accept. Keeping the process running makes clips
+follow each other without gaps (a fresh ffmpeg process on Windows takes about
+half a second to open a DirectShow device), and ``flush()`` drops buffered
+audio before wake listening resumes so Nova never reacts to its own voice.
 
 Supported backends:
 
@@ -25,6 +27,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import IO, Any, Protocol, runtime_checkable
@@ -50,6 +53,8 @@ _PROCESS_STOP_TIMEOUT_S = 5.0
 _STALL_TIMEOUT_S = 5.0
 _DEVICE_LIST_TIMEOUT_S = 5.0
 _BYTES_PER_SAMPLE = 2  # s16le
+# Granularity of pipe reads; also the most stale audio a flush can leave behind.
+_READ_BLOCK_BYTES = 2048
 _QUOTED = re.compile(r'"([^"]+)"')
 # ffmpeg 8+ tags each device with its kind on the same line instead of
 # printing "DirectShow audio devices" section headers.
@@ -72,8 +77,12 @@ class Recorder(Protocol):
         """Delete a recorded file once the caller no longer needs it."""
         ...
 
+    def flush(self) -> None:
+        """Drop audio buffered since the last read so the next recording is live."""
+        ...
+
     def close(self) -> None:
-        """Release resources (temporary files)."""
+        """Release resources (capture process, temporary files)."""
         ...
 
 
@@ -95,6 +104,7 @@ class CommandRecorder:
         # tests and custom capture tools).
         self._argv_override = list(argv) if argv is not None else None
         self._argv_cache: list[str] | None = None
+        self._capture: _Capture | None = None
         self._work_dir: Path | None = None
         self._counter = 0
 
@@ -104,11 +114,7 @@ class CommandRecorder:
             raise ValueError("seconds must be positive")
         frames = round(seconds * self._config.sample_rate)
         nbytes = frames * _BYTES_PER_SAMPLE * self._config.channels
-        capture = _Capture(self._argv(), nbytes)
-        try:
-            pcm = capture.read_chunk(seconds + _STALL_TIMEOUT_S)
-        finally:
-            capture.close()
+        pcm = self._read(nbytes, seconds + _STALL_TIMEOUT_S)
         return self._write("clip", pcm)
 
     def record_utterance(self, max_seconds: float) -> Path | None:
@@ -119,16 +125,12 @@ class CommandRecorder:
             silence_seconds=self._config.silence_seconds,
             max_seconds=max_seconds,
         )
-        capture = _Capture(self._argv(), endpointer.frame_bytes)
         chunks: list[bytes] = []
-        try:
-            while True:
-                frame = capture.read_chunk(_STALL_TIMEOUT_S)
-                chunks.append(frame)
-                if endpointer.feed(frame):
-                    break
-        finally:
-            capture.close()
+        while True:
+            frame = self._read(endpointer.frame_bytes, _STALL_TIMEOUT_S)
+            chunks.append(frame)
+            if endpointer.feed(frame):
+                break
         if not endpointer.speech_started:
             return None
         return self._write("utterance", b"".join(chunks))
@@ -137,17 +139,48 @@ class CommandRecorder:
         """Delete one recorded file (missing files are ignored)."""
         Path(path).unlink(missing_ok=True)
 
+    def flush(self) -> None:
+        """Drop audio buffered since the last read so the next recording is live."""
+        if self._capture is not None:
+            self._capture.flush()
+
     def close(self) -> None:
-        """Remove the temporary directory holding recorded clips (idempotent)."""
+        """Stop the capture process and remove recorded clips (idempotent)."""
+        self._drop_capture()
         if self._work_dir is not None:
             shutil.rmtree(self._work_dir, ignore_errors=True)
             self._work_dir = None
+
+    def _read(self, nbytes: int, timeout: float) -> bytes:
+        capture = self._active_capture()
+        try:
+            return capture.read_exact(nbytes, timeout)
+        except AudioError:
+            # A dead or stalled tool is discarded so the next attempt starts a
+            # fresh capture process instead of reading the same broken pipe.
+            self._drop_capture()
+            raise
+
+    def _active_capture(self) -> _Capture:
+        capture = self._capture
+        if capture is not None and capture.alive():
+            return capture
+        if capture is not None:
+            capture.close()
+        self._capture = _Capture(self._argv())
+        return self._capture
+
+    def _drop_capture(self) -> None:
+        capture = self._capture
+        self._capture = None
+        if capture is not None:
+            capture.close()
 
     def _argv(self) -> list[str]:
         if self._argv_override is not None:
             return self._argv_override
         # Resolving the command can query ffmpeg for its audio device; do that
-        # once per recorder, not on every one-second wake hop.
+        # once per recorder, not on every wake hop.
         if self._argv_cache is None:
             self._argv_cache = _build_command(self._config)
         return list(self._argv_cache)
@@ -167,8 +200,7 @@ class _Capture:
     while capturing, and a pipe would block the tool once its buffer filled.
     """
 
-    def __init__(self, argv: list[str], chunk_bytes: int) -> None:
-        self._chunk_bytes = chunk_bytes
+    def __init__(self, argv: list[str]) -> None:
         self._stderr: IO[bytes] = tempfile.TemporaryFile()
         popen_kwargs: dict[str, Any] = {"stdout": subprocess.PIPE, "stderr": self._stderr}
         if not is_windows():
@@ -180,16 +212,24 @@ class _Capture:
         except OSError as exc:
             self._stderr.close()
             raise AudioUnavailable(f"failed to start audio capture ({argv[0]}): {exc}") from exc
-        self._reader = _ChunkReader(self._process.stdout, chunk_bytes)
+        self._reader = _StreamReader(self._process.stdout)
 
-    def read_chunk(self, timeout: float) -> bytes:
-        """Return the next full chunk, or raise if the tool ends or stalls."""
-        chunk = self._reader.get(timeout)
-        if chunk is None or len(chunk) != self._chunk_bytes:
+    def alive(self) -> bool:
+        """True while the capture process is still running."""
+        return self._process.poll() is None
+
+    def read_exact(self, nbytes: int, timeout: float) -> bytes:
+        """Return the next ``nbytes`` of PCM, or raise if the tool ends or stalls."""
+        data = self._reader.read_exact(nbytes, timeout)
+        if data is None:
             detail = self._stderr_text()
             message = "audio capture ended early"
             raise AudioError(f"{message}: {detail}" if detail else message)
-        return chunk
+        return data
+
+    def flush(self) -> None:
+        """Drop audio the tool already produced, so the next read is live."""
+        self._reader.clear()
 
     def close(self) -> None:
         process = self._process
@@ -211,29 +251,48 @@ class _Capture:
             return ""
 
 
-class _ChunkReader:
-    """Reads fixed-size chunks from a pipe in a daemon thread.
+class _StreamReader:
+    """Reads a pipe in a daemon thread into a byte buffer.
 
-    Reading in a thread lets the caller time out when a capture tool stalls
+    Reading in a thread lets callers time out when a capture tool stalls
     instead of blocking the assistant forever.
     """
 
-    def __init__(self, stream: IO[bytes], chunk_bytes: int) -> None:
+    def __init__(self, stream: IO[bytes]) -> None:
         self._stream = stream
-        self._chunk_bytes = chunk_bytes
         self._queue: queue.Queue[bytes | None | Exception] = queue.Queue()
+        self._buffer = bytearray()
         self._thread = threading.Thread(target=self._run, name="nova-capture-reader", daemon=True)
         self._thread.start()
 
-    def get(self, timeout: float) -> bytes | None:
-        """Return the next chunk, ``None`` on EOF; raise AudioError on stall."""
-        try:
-            item = self._queue.get(timeout=timeout)
-        except queue.Empty as exc:
-            raise AudioError(f"audio capture stalled for more than {timeout:.0f}s") from exc
-        if isinstance(item, Exception):
-            raise AudioError(f"audio capture failed: {item}") from item
-        return item
+    def read_exact(self, nbytes: int, timeout: float) -> bytes | None:
+        """Return ``nbytes`` of audio, or ``None`` on EOF; raise AudioError on stall."""
+        deadline = time.monotonic() + timeout
+        while len(self._buffer) < nbytes:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AudioError(f"audio capture stalled for more than {timeout:.1f}s")
+            try:
+                item = self._queue.get(timeout=remaining)
+            except queue.Empty as exc:
+                raise AudioError(f"audio capture stalled for more than {timeout:.1f}s") from exc
+            if item is None:
+                return None
+            if isinstance(item, Exception):
+                raise AudioError(f"audio capture failed: {item}") from item
+            self._buffer.extend(item)
+        data = bytes(self._buffer[:nbytes])
+        del self._buffer[:nbytes]
+        return data
+
+    def clear(self) -> None:
+        """Drop everything buffered so far."""
+        self._buffer.clear()
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                return
 
     def join(self, timeout: float) -> None:
         self._thread.join(timeout=timeout)
@@ -244,11 +303,13 @@ class _ChunkReader:
     def _run(self) -> None:
         try:
             while True:
-                chunk = self._stream.read(self._chunk_bytes)
-                if not chunk:
+                # read1 returns as soon as some bytes are available; read()
+                # would wait for the full block and stall on short clips.
+                block = self._stream.read1(_READ_BLOCK_BYTES)
+                if not block:
                     self._queue.put(None)
                     return
-                self._queue.put(chunk)
+                self._queue.put(block)
         except (OSError, ValueError) as exc:
             self._queue.put(exc)
 
@@ -279,11 +340,19 @@ def _ffmpeg_command(config: AudioConfig) -> list[str]:
     """Return the ffmpeg argv that streams 16-bit PCM to stdout.
 
     On Windows the input is a DirectShow audio device (named explicitly, or
-    the first one ffmpeg reports); elsewhere it is a PulseAudio source.
+    the first one ffmpeg reports) with a small device buffer so audio arrives
+    with little lag; elsewhere it is a PulseAudio source.
     """
     device = config.device.strip()
     if is_windows():
-        source = ["-f", "dshow", "-i", f"audio={device or _detect_dshow_device()}"]
+        source = [
+            "-f",
+            "dshow",
+            "-audio_buffer_size",
+            "50",
+            "-i",
+            f"audio={device or _detect_dshow_device()}",
+        ]
     else:
         source = ["-f", "pulse", "-i", device or "default"]
     return [

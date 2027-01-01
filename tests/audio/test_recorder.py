@@ -203,13 +203,75 @@ time.sleep(60)
 def test_close_stops_capture_children(fake_script):
     script = fake_script("tree-capture", _TREE_CAPTURE)
     recorder = CommandRecorder(AudioConfig(), argv=[str(script)])
+    recorder.record(0.05)  # keeps the capture process alive
 
     started = time.monotonic()
-    path = recorder.record(0.05)
+    recorder.close()
     elapsed = time.monotonic() - started
 
-    assert path.is_file()
     assert elapsed < 3.0  # the 5 s reader join timeout would show up here
+
+
+# One second of 0x0001, one second of 0x0002, then 0x0003 forever: lets a test
+# tell buffered audio (1/2) from live audio (3) after flush().
+_TONE_THEN_LIVE = """
+import sys, time
+
+out = sys.stdout.buffer
+out.write(b"\\x01\\x00" * 16000)
+out.flush()
+out.write(b"\\x02\\x00" * 16000)
+out.flush()
+while True:
+    out.write(b"\\x03\\x00" * 1600)
+    out.flush()
+    time.sleep(0.1)
+"""
+
+
+def test_flush_drops_buffered_audio(fake_script):
+    script = fake_script("tone-capture", _TONE_THEN_LIVE)
+    recorder = CommandRecorder(AudioConfig(), argv=[str(script)])
+
+    first = recorder.record(0.1)
+    time.sleep(0.6)  # let the rest of the burst pile up in the buffer
+    recorder.flush()
+    second = recorder.record(0.1)
+
+    _, first_frames = _read_wav(first)
+    _, second_frames = _read_wav(second)
+    assert first_frames == b"\x01\x00" * 1600
+    assert second_frames == b"\x03\x00" * 1600
+    recorder.close()
+
+
+def test_record_follows_a_continuous_stream(fake_script):
+    script = fake_script("tone-capture", _TONE_THEN_LIVE)
+    recorder = CommandRecorder(AudioConfig(), argv=[str(script)])
+
+    first = recorder.record(1.0)
+    second = recorder.record(1.0)
+
+    _, first_frames = _read_wav(first)
+    _, second_frames = _read_wav(second)
+    assert first_frames == b"\x01\x00" * 16000
+    assert second_frames == b"\x02\x00" * 16000  # no gap, no restart
+    recorder.close()
+
+
+def test_dead_capture_is_restarted_on_next_record(fake_script):
+    # The script exits after writing one clip; the next record must start a
+    # fresh capture process instead of failing on the closed pipe.
+    script = fake_script("one-shot-capture", _CAPTURE_SCRIPT)
+    recorder = CommandRecorder(AudioConfig(), argv=[str(script), str(_SAMPLE_RATE * 4), "0"])
+
+    first = recorder.record(0.1)
+    time.sleep(0.2)  # let the process exit
+    second = recorder.record(0.1)
+
+    assert first.is_file()
+    assert second.is_file()
+    assert first != second
     recorder.close()
 
 
@@ -263,6 +325,8 @@ def test_build_command_for_ffmpeg_on_windows(monkeypatch):
         "-nostdin",
         "-f",
         "dshow",
+        "-audio_buffer_size",
+        "50",
         "-i",
         "audio=Stinger USB",
         "-ac",
