@@ -3,18 +3,17 @@
 Piper is a local neural text-to-speech engine. The ``piper`` binary reads text
 from stdin and writes a WAV file; a separate player sends the WAV to the
 speakers. The player is an external command (``pw-play`` by default on Linux)
-or the Windows built-in ``winsound`` player, selected with
-``[tts] player_path = "winsound"``.
+or the Windows built-in ``winsound`` player, selected with ``[tts] player``.
 """
 
 from __future__ import annotations
 
 import tempfile
+import threading
 from pathlib import Path
 
-from nova.platform import is_windows
 from nova.tts.command import command_available, run_command
-from nova.tts.config import PLAYER_WINSOUND, TtsConfig
+from nova.tts.config import PLAYER_BUILTIN, TtsConfig
 from nova.tts.errors import TtsError, TtsUnavailable
 
 _SYNTH_TIMEOUT_S = 60.0
@@ -22,13 +21,33 @@ _PLAY_TIMEOUT_S = 120.0
 
 
 def _play_winsound(wav_path: Path) -> None:
-    """Play a WAV through the Windows built-in player (blocking)."""
+    """Play a WAV through the Windows built-in player.
+
+    ``winsound.PlaySound`` blocks until playback ends and cannot be given a
+    timeout, so it runs on a worker thread; if it outlives the play timeout
+    the sound is stopped and a :class:`TtsError` raised.
+    """
     import winsound
 
-    try:
-        winsound.PlaySound(str(wav_path), winsound.SND_FILENAME)
-    except RuntimeError as exc:
-        raise TtsError(f"winsound could not play {wav_path.name}: {exc}") from exc
+    errors: list[Exception] = []
+
+    def play() -> None:
+        try:
+            winsound.PlaySound(str(wav_path), winsound.SND_FILENAME)
+        except Exception as exc:  # noqa: BLE001 (re-raised on the caller thread)
+            errors.append(exc)
+
+    worker = threading.Thread(target=play, name="nova-winsound", daemon=True)
+    worker.start()
+    worker.join(_PLAY_TIMEOUT_S)
+    if worker.is_alive():
+        try:
+            winsound.PlaySound(None, 0)
+        except RuntimeError:
+            pass
+        raise TtsError(f"winsound playback timed out after {_PLAY_TIMEOUT_S:.0f}s")
+    if errors:
+        raise TtsError(f"winsound could not play {wav_path.name}: {errors[0]}") from errors[0]
 
 
 class PiperSpeaker:
@@ -67,7 +86,7 @@ class PiperSpeaker:
             raise TtsError("piper did not produce a WAV file")
 
     def _play(self, wav_path: Path) -> None:
-        if self._uses_winsound():
+        if self._uses_builtin_player():
             _play_winsound(wav_path)
             return
         run_command(
@@ -79,14 +98,13 @@ class PiperSpeaker:
             raise TtsUnavailable(f"piper voice model not found: {self._voice}")
         if not command_available(self._piper):
             raise TtsUnavailable(f"piper binary not found: {self._piper}")
-        if self._uses_winsound():
-            if not is_windows():
-                raise TtsUnavailable("winsound playback is only available on Windows")
-        elif not command_available(self._player):
+        if self._uses_builtin_player():
+            return
+        if not command_available(self._player):
             raise TtsUnavailable(f"audio player not found: {self._player}")
 
-    def _uses_winsound(self) -> bool:
-        return self._player == Path(PLAYER_WINSOUND)
+    def _uses_builtin_player(self) -> bool:
+        return self._config.resolved_player() == PLAYER_BUILTIN
 
 
 __all__ = ["PiperSpeaker"]

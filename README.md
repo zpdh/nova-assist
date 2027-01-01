@@ -266,11 +266,12 @@ factory, selected by `[tts] backend`:
 | **espeak-ng** | `espeak-ng -v <espeak_voice> <text>` | lightweight, robotic, no model to download |
 | **none** | stays silent | `--silent`, tests, headless machines |
 
-The player for piper's WAV is `[tts] player_path`: blank selects the platform
-default — `winsound` on Windows (the standard-library Windows player, no
-external binary) and `pw-play` on Linux. Any other value is a command name on
-`PATH` (`paplay`, `aplay`, ...) or a full path. Selecting `winsound` off
-Windows is reported as unavailable when a reply is spoken.
+The player for piper's WAV is selected by `[tts] player`: `auto` (default)
+uses the Windows built-in `winsound` player (standard library, no external
+binary) on Windows and the `player_path` command elsewhere; `builtin` forces
+`winsound` (rejected at config load off Windows); `command` always runs
+`player_path`. `player_path` defaults to `pw-play`; any other value is a
+command name on `PATH` (`paplay`, `aplay`, ...) or a full path.
 
 Command settings (`piper_path`, `player_path`, `espeak_path`) are command
 names looked up on `PATH`; `voice_path` is resolved relative to `config.toml`.
@@ -285,13 +286,14 @@ default chosen at runtime (`nova.platform.is_windows()`):
 | Setting | Linux default | Windows default |
 |---|---|---|
 | `[audio] backend = "auto"` | `parecord` | `ffmpeg` (DirectShow) |
-| `[tts] player_path = ""` | `pw-play` | `winsound` (built in) |
+| `[tts] player = "auto"` | `command` (`pw-play`) | `builtin` (winsound) |
 | `[stt]` default binaries | `whisper-cli`, `whisper-server` | `whisper-cli.exe`, `whisper-server.exe` |
 
-The shipped `config.toml` keeps those settings platform-neutral (`backend = "auto"`,
-`player_path = ""`), so the same file works on both systems. Explicit values
-override the defaults; relative paths in config resolve against the config
-file's directory, while bare command names resolve on `PATH`.
+The shipped `config.toml` keeps those settings platform-neutral
+(`backend = "auto"`, `player = "auto"`), so the same file works on both
+systems. Explicit values override the defaults; relative paths in config
+resolve against the config file's directory, while bare command names resolve
+on `PATH`.
 
 ## Brain
 

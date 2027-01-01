@@ -206,6 +206,7 @@ def _build_tts_config(section: dict, config_dir: Path) -> TtsConfig:
         piper_path=_path_env(
             "TTS_PIPER_PATH", _command_or(section, "piper_path", default.piper_path)
         ),
+        player=_env("TTS_PLAYER", _str_or(section, "player", default.player)),
         player_path=_path_env(
             "TTS_PLAYER_PATH", _command_or(section, "player_path", default.player_path)
         ),

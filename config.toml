@@ -52,9 +52,12 @@ wake_window_seconds = 2.0
 backend = "piper"
 # Piper voice model (downloaded separately; see README).
 voice_path = "models/piper/en_US-lessac-medium.onnx"
-# Audio player for piper's WAV output. Blank picks the platform default:
-# "winsound" (built into Windows) on Windows, "pw-play" on Linux. Other
-# values are command names on PATH (paplay, aplay, ...) or a full path.
+# How piper's WAV is played: "auto" uses the built-in Windows player
+# (winsound) on Windows and player_path elsewhere; "builtin" forces winsound
+# (Windows only); "command" always runs player_path.
+player = "auto"
+# Audio player command for piper's WAV output when player is "command"
+# (default "pw-play"). Command names are looked up on PATH.
 player_path = ""
 # espeak-ng voice, used by the "espeak-ng" backend.
 espeak_voice = "en-us"

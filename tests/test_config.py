@@ -228,11 +228,13 @@ def test_shipped_config_is_platform_neutral(monkeypatch):
 
     monkeypatch.setattr(sys, "platform", "win32")
     on_windows = Config.load(path=DEFAULT_CONFIG_PATH, env_file=None)
+    assert on_windows.tts.resolved_player() == "builtin"
     monkeypatch.setattr(sys, "platform", "linux")
     on_linux = Config.load(path=DEFAULT_CONFIG_PATH, env_file=None)
+    assert on_linux.tts.resolved_player() == "command"
 
     for cfg in (on_windows, on_linux):
         assert cfg.audio.backend == "auto"  # resolved per platform, not pinned
         assert cfg.audio.device == ""
-    assert on_windows.tts.player_path.name == "winsound"
-    assert on_linux.tts.player_path.name == "pw-play"
+        assert cfg.tts.player == "auto"  # resolved per platform, not pinned
+        assert cfg.tts.player_path == Path("pw-play")

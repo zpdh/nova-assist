@@ -79,8 +79,10 @@ its children too (process group on POSIX, `taskkill /T` on Windows).
 `build_speaker` factory over three backends.
 
 - **piper** (default) — `piper` synthesizes a WAV from text on stdin, then a
-  player plays it: `pw-play` on Linux, or the Windows built-in `winsound`
-  player (`[tts] player_path = "winsound"`), which needs no external binary.
+  player plays it: `[tts] player = "auto"` picks the Windows built-in
+  `winsound` player on Windows or the `player_path` command (`pw-play` on
+  Linux). `player = "builtin"` forces winsound (rejected off Windows at config
+  load); `player = "command"` always runs `player_path`.
 - **espeak-ng** — one `espeak-ng -v <voice> <text>` call per reply.
 - **none** — silent (`--silent`, tests).
 
@@ -93,7 +95,7 @@ resolved at runtime through `nova.platform`:
 |---|---|---|
 | `[audio] backend = "auto"` | `parecord` | `ffmpeg` (DirectShow) |
 | `[audio] device` | PulseAudio source (`default` when blank) | DirectShow device name (first one when blank) |
-| `[tts] player_path = ""` | `pw-play` | `winsound` |
+| `[tts] player = "auto"` | `command` (`player_path`, default `pw-play`) | `builtin` (winsound) |
 | `[stt]` default binaries | `whisper-cli`, `whisper-server` | `whisper-cli.exe`, `whisper-server.exe` |
 
 `CommandRecorder` resolves the capture command once per recorder, so the
