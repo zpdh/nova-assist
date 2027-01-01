@@ -360,6 +360,23 @@ def test_record_follows_a_continuous_stream(fake_script):
     recorder.close()
 
 
+def test_failed_restart_clears_the_dead_capture(fake_script, monkeypatch):
+    script = fake_script("one-shot-capture", _CAPTURE_SCRIPT)
+    recorder = CommandRecorder(AudioConfig(), argv=[str(script), str(_SAMPLE_RATE * 4), "0"])
+    recorder.record(0.1)
+    time.sleep(0.2)  # let the capture process exit
+
+    def fail_new_capture(argv, max_buffer_bytes):
+        raise AudioUnavailable("no device")
+
+    monkeypatch.setattr(recorder_mod, "_Capture", fail_new_capture)
+
+    with pytest.raises(AudioUnavailable, match="no device"):
+        recorder.record(0.1)
+    assert recorder._capture is None
+    recorder.close()
+
+
 def test_dead_capture_is_restarted_on_next_record(fake_script):
     # The script exits after writing one clip; the next record must start a
     # fresh capture process instead of failing on the closed pipe.
