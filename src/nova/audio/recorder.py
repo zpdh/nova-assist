@@ -516,12 +516,14 @@ def _stop_process_tree(process: subprocess.Popen[bytes]) -> None:
 
     Capture tools can be wrapper scripts (or ``.cmd`` shims) whose child holds
     stdout open; stopping only the direct child would leave the reader thread
-    blocked on the pipe until its join timeout. Descendants can outlive the
-    direct child, so the process group (POSIX) or process tree (Windows) is
-    signalled even when the direct child has already exited.
+    blocked on the pipe until its join timeout. On POSIX the whole process
+    group is signalled even when the direct child has already exited. On
+    Windows ``taskkill /T`` needs a live parent, so an already-exited parent
+    is left alone (and its children may hold the pipe until the join timeout).
     """
     if is_windows():
-        _stop_windows_tree(process)
+        if process.poll() is None:
+            _stop_windows_tree(process)
     else:
         _stop_posix_group(process)
 
