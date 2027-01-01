@@ -36,3 +36,17 @@ def test_config_validated_rejects_unknown_backend():
 def test_config_validated_rejects_unknown_device():
     with pytest.raises(ValueError, match="unknown stt device"):
         SttConfig(device="gpu").validated()
+
+
+def test_default_binaries_are_platform_specific(monkeypatch):
+    import sys
+
+    from nova.stt.config import default_cli_path, default_server_path
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert default_cli_path().name == "whisper-cli.exe"
+    assert default_server_path().name == "whisper-server.exe"
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert default_cli_path().name == "whisper-cli"
+    assert default_server_path().name == "whisper-server"
