@@ -227,9 +227,9 @@ def test_shipped_config_is_platform_neutral(monkeypatch):
     _set_llm_env(monkeypatch)
 
     monkeypatch.setattr(sys, "platform", "win32")
-    on_windows = Config.load(path=DEFAULT_CONFIG_PATH)
+    on_windows = Config.load(path=DEFAULT_CONFIG_PATH, env_file=None)
     monkeypatch.setattr(sys, "platform", "linux")
-    on_linux = Config.load(path=DEFAULT_CONFIG_PATH)
+    on_linux = Config.load(path=DEFAULT_CONFIG_PATH, env_file=None)
 
     for cfg in (on_windows, on_linux):
         assert cfg.audio.backend == "auto"  # resolved per platform, not pinned
