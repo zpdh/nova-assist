@@ -246,7 +246,9 @@ The `ffmpeg` backend takes its input device from `[audio] device`
 one with another backend (including `auto` where that resolves to `parecord`)
 is rejected at config load. On Windows the value is an exact DirectShow device
 name; when blank, the first audio device `ffmpeg -list_devices true -f dshow -i dummy`
-reports is used (the list is printed on stderr). On Linux it is a PulseAudio
+reports is used (the list is printed on stderr) and logged at startup, and is
+looked up again if that capture fails. Setting the exact device name avoids
+depending on the order Windows lists them in. On Linux it is a PulseAudio
 source name; blank uses `default`. To find the exact Windows name:
 
 ```powershell

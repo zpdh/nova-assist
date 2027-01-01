@@ -98,10 +98,13 @@ resolved at runtime through `nova.platform`:
 | `[tts] player = "auto"` | `command` (`player_path`, default `pw-play`) | `builtin` (winsound) |
 | `[stt]` default binaries | `whisper-cli`, `whisper-server` | `whisper-cli.exe`, `whisper-server.exe` |
 
-`CommandRecorder` resolves the capture command once per recorder, so the
-ffmpeg device listing (a subprocess on Windows when `device` is blank) runs
-once rather than on every wake hop. On Windows the whisper-server port probe
-skips `SO_REUSEADDR`, which would otherwise let a busy port look free.
+`CommandRecorder` resolves the capture command when it is constructed, so a
+missing tool or an empty ffmpeg DirectShow device list fails at startup
+instead of on the first wake clip. With a blank Windows device the first
+reported DirectShow device is used and logged once; it is looked up again if
+that capture fails, and setting `[audio] device` skips detection entirely.
+On Windows the whisper-server port probe skips `SO_REUSEADDR`, which would
+otherwise let a busy port look free.
 
 ## Error policy
 

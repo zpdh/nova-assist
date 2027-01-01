@@ -111,7 +111,12 @@ class CommandRecorder:
         # ``argv`` overrides the command built from ``config.backend`` (used by
         # tests and custom capture tools).
         self._argv_override = list(argv) if argv is not None else None
-        self._argv_cache: list[str] | None = None
+        # Build the command up front so a missing tool or an empty ffmpeg
+        # DirectShow device list fails at startup, not on the first wake clip.
+        # The listing subprocess then runs once, not on every wake hop.
+        self._argv_cache: list[str] | None = (
+            None if self._argv_override is not None else _build_command(self._config)
+        )
         self._capture: _Capture | None = None
         self._work_dir: Path | None = None
         self._counter = 0
@@ -176,6 +181,10 @@ class CommandRecorder:
             # A dead or stalled tool is discarded so the next attempt starts a
             # fresh capture process instead of reading the same broken pipe.
             self._drop_capture()
+            if self._detects_device():
+                # The auto-detected device may be why capture failed; look it
+                # up again on the next attempt instead of retrying it forever.
+                self._argv_cache = None
             raise
 
     def _active_capture(self) -> _Capture:
@@ -196,11 +205,17 @@ class CommandRecorder:
     def _argv(self) -> list[str]:
         if self._argv_override is not None:
             return self._argv_override
-        # Resolving the command can query ffmpeg for its audio device; do that
-        # once per recorder, not on every wake hop.
         if self._argv_cache is None:
             self._argv_cache = _build_command(self._config)
         return list(self._argv_cache)
+
+    def _detects_device(self) -> bool:
+        """True when the command picks the Windows device by listing them."""
+        return (
+            is_windows()
+            and self._config.resolved_backend() == BACKEND_FFMPEG
+            and not self._config.device.strip()
+        )
 
     def _write(self, prefix: str, pcm: bytes) -> Path:
         if self._work_dir is None:
@@ -420,20 +435,26 @@ def _ffmpeg_command(config: AudioConfig) -> list[str]:
     """Return the ffmpeg argv that streams 16-bit PCM to stdout.
 
     On Windows the input is a DirectShow audio device (named explicitly, or
-    the first one ffmpeg reports) with a small device buffer so audio arrives
-    with little lag; elsewhere it is a PulseAudio source.
+    the first one ffmpeg reports, logged when chosen) with a small device
+    buffer so audio arrives with little lag; elsewhere it is a PulseAudio
+    source.
     """
     device = config.device.strip()
     if is_windows():
+        if not device:
+            device = _detect_dshow_device()
+            log.info("using ffmpeg DirectShow audio device %r", device)
         source = [
             "-f",
             "dshow",
             "-audio_buffer_size",
             "50",
             "-i",
-            f"audio={device or _detect_dshow_device()}",
+            f"audio={device}",
         ]
     else:
+        if not device:
+            log.debug("using the default PulseAudio source")
         source = ["-f", "pulse", "-i", device or "default"]
     return [
         "ffmpeg",

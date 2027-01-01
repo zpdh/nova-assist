@@ -6,6 +6,7 @@ A fake capture script writes raw 16-bit PCM to stdout, standing in for
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import sys
 import time
@@ -522,7 +523,7 @@ def test_detect_dshow_device_missing_ffmpeg_raises_unavailable(monkeypatch):
         recorder_mod._detect_dshow_device()
 
 
-def test_recorder_resolves_the_device_once(monkeypatch):
+def test_recorder_detects_the_device_at_construction(monkeypatch, caplog):
     monkeypatch.setattr(sys, "platform", "win32")
     calls = []
 
@@ -531,17 +532,69 @@ def test_recorder_resolves_the_device_once(monkeypatch):
         return "Stinger USB"
 
     monkeypatch.setattr(recorder_mod, "_detect_dshow_device", fake_detect)
-    recorder = CommandRecorder(AudioConfig(backend="ffmpeg"))
+    with caplog.at_level(logging.INFO, logger="nova.audio.recorder"):
+        recorder = CommandRecorder(AudioConfig(backend="ffmpeg"))
 
+    assert calls == [1]
+    assert "Stinger USB" in caplog.text
     first = recorder._argv()
-    second = recorder._argv()
-
-    assert first == second
+    assert first == recorder._argv()
     assert calls == [1]
 
 
+def test_explicit_device_skips_detection(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        recorder_mod, "_detect_dshow_device", lambda: pytest.fail("should not detect a device")
+    )
+
+    recorder = CommandRecorder(AudioConfig(backend="ffmpeg", device="Stinger USB"))
+
+    assert "audio=Stinger USB" in recorder._argv()
+
+
+class _FailingCapture:
+    """Stands in for a capture process whose audio stream ends early."""
+
+    def __init__(self, argv, max_buffer_bytes):
+        self.argv = argv
+
+    def alive(self):
+        return True
+
+    def read_exact(self, nbytes, timeout):
+        raise AudioError("audio capture ended early")
+
+    def flush(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def test_detected_device_is_looked_up_again_after_capture_failure(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    calls = []
+
+    def fake_detect():
+        calls.append(1)
+        return f"Stinger USB {len(calls)}"
+
+    monkeypatch.setattr(recorder_mod, "_detect_dshow_device", fake_detect)
+    monkeypatch.setattr(recorder_mod, "_Capture", _FailingCapture)
+    recorder = CommandRecorder(AudioConfig(backend="ffmpeg"))
+    assert calls == [1]
+
+    with pytest.raises(AudioError):
+        recorder.record(0.1)
+    with pytest.raises(AudioError):
+        recorder.record(0.1)
+
+    assert len(calls) == 2
+
+
 def test_factory_returns_recorder():
-    result = build_recorder(AudioConfig())
+    result = build_recorder(AudioConfig(backend="ffmpeg", device="Test Mic"))
 
     assert isinstance(result, CommandRecorder)
     assert isinstance(result, Recorder)
