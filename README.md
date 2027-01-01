@@ -244,7 +244,8 @@ speaks and the next clip starts from recent audio. Closing the recorder stops
 the tool together with any child processes it spawned (the whole process
 group on POSIX, even after the direct child exits; `taskkill /T` on Windows
 while the parent is alive), so wrapper scripts cannot keep the output pipe
-open.
+open. On Windows an orphaned child whose parent already exited can still hold
+the pipe open; its daemon reader thread then waits until that child exits.
 
 The `ffmpeg` backend takes its input device from `[audio] device`
 (`NOVA_AUDIO_DEVICE`); it is the only backend that uses a device, so setting

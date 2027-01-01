@@ -312,8 +312,13 @@ class _Capture:
     def close(self) -> None:
         process = self._process
         _stop_process_tree(process)
-        self._reader.join(_PROCESS_STOP_TIMEOUT_S)
-        self._stderr.join(_PROCESS_STOP_TIMEOUT_S)
+        # One deadline for both readers: normally they see EOF as soon as the
+        # tool is gone. A reader still alive after it belongs to a Windows
+        # orphan holding the pipe and stays a daemon thread until that process
+        # exits; closing its pipe from here could block on the pending read.
+        deadline = time.monotonic() + _PROCESS_STOP_TIMEOUT_S
+        self._reader.join(max(0.0, deadline - time.monotonic()))
+        self._stderr.join(max(0.0, deadline - time.monotonic()))
         # Close the pipes only once their readers are done: closing a buffered
         # stream that another thread is blocked reading waits for that read.
         _close_if_unread(self._reader, process.stdout)

@@ -77,7 +77,9 @@ the trailing 4 KB, included in the error message when the tool exits early.
 The capture format is fixed at 16 kHz mono 16-bit PCM because whisper.cpp
 requires it; other config values are rejected at load time. Stopping the
 process kills its children too (the whole process group on POSIX, even after
-the direct child exits; `taskkill /T` on Windows while the parent is alive).
+the direct child exits; `taskkill /T` on Windows while the parent is alive;
+an orphaned Windows child can keep the pipe open, leaving a daemon reader
+thread until it exits).
 
 ## Speech output
 
