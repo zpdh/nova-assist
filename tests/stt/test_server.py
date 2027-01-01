@@ -221,3 +221,27 @@ def test_all_attempts_failing_raises_unavailable(tmp_path, fake_script, monkeypa
     wav.write_bytes(b"RIFF")
     with pytest.raises(SttUnavailable, match="after 3 attempts"):
         transcriber.transcribe(wav)
+
+
+def test_free_port_skips_a_busy_port():
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen(1)
+        taken = busy.getsockname()[1]
+
+        port = server_mod._free_port(taken, "127.0.0.1")
+
+    assert port != taken
+    assert port > 0
+
+
+def test_free_port_keeps_preferred_when_free():
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        free = probe.getsockname()[1]
+
+    assert server_mod._free_port(free, "127.0.0.1") == free

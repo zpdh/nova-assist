@@ -21,6 +21,7 @@ from types import TracebackType
 
 import httpx
 
+from nova.platform import is_windows
 from nova.stt.config import DEVICE_CPU, SttConfig
 from nova.stt.errors import SttError, SttTimeout, SttUnavailable
 from nova.stt.parsing import parse_response
@@ -215,7 +216,11 @@ def _free_port(preferred: int, host: str) -> int:
     """Return ``preferred`` if bindable, else an ephemeral free port."""
     for candidate in (preferred, 0):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # On Windows SO_REUSEADDR lets a second socket bind a port that is
+            # already in use, which would hide the collision; only POSIX needs
+            # it to rebind through TIME_WAIT.
+            if not is_windows():
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 sock.bind((host, candidate))
             except OSError:
