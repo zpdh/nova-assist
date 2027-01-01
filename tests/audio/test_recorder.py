@@ -390,6 +390,14 @@ while True:
 """
 
 
+def test_backlog_trimming_keeps_samples_aligned():
+    buffer = bytearray(b"\x01\x02\x03\x04\x05\x06")
+
+    recorder_mod._trim_backlog(buffer, 5)
+
+    assert bytes(buffer) == b"\x03\x04\x05\x06"
+
+
 def test_backlog_keeps_only_the_newest_audio(fake_script):
     script = fake_script("backlog-capture", _OLD_THEN_NEW)
     recorder = CommandRecorder(AudioConfig(), argv=[str(script)])

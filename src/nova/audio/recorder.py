@@ -376,9 +376,15 @@ class _StreamReader:
     def _append(self, block: bytes) -> None:
         """Append ``block``, dropping the oldest bytes past the backlog cap."""
         self._buffer.extend(block)
-        excess = len(self._buffer) - self._max_buffer_bytes
-        if excess > 0:
-            del self._buffer[:excess]
+        _trim_backlog(self._buffer, self._max_buffer_bytes)
+
+
+def _trim_backlog(buffer: bytearray, max_bytes: int) -> None:
+    """Drop the oldest bytes past ``max_bytes`` in whole 16-bit samples."""
+    excess = len(buffer) - max_bytes
+    if excess > 0:
+        excess += excess % _BYTES_PER_SAMPLE
+        del buffer[:excess]
 
 
 class _TailReader:
