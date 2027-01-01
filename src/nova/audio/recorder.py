@@ -5,7 +5,8 @@ Runs the capture tool selected by config as one long-lived process, reads raw
 the speech-to-text backends accept. Keeping the process running makes clips
 follow each other without gaps (a fresh ffmpeg process on Windows takes about
 half a second to open a DirectShow device), and ``flush()`` drops buffered
-audio before wake listening resumes so Nova never reacts to its own voice.
+audio before wake listening resumes so stale audio from thinking or speaking is
+discarded.
 
 Supported backends:
 
@@ -20,7 +21,6 @@ from __future__ import annotations
 
 import logging
 import os
-import queue
 import re
 import shutil
 import signal
@@ -55,6 +55,10 @@ _DEVICE_LIST_TIMEOUT_S = 5.0
 _BYTES_PER_SAMPLE = 2  # s16le
 # Granularity of pipe reads; also the most stale audio a flush can leave behind.
 _READ_BLOCK_BYTES = 2048
+# Newest audio kept when nobody is reading. Older backlog is dropped so memory
+# stays bounded while the assistant thinks or speaks and the next clip starts
+# from recent audio.
+_MAX_BACKLOG_SECONDS = 2.0
 _QUOTED = re.compile(r'"([^"]+)"')
 # ffmpeg 8+ tags each device with its kind on the same line instead of
 # printing "DirectShow audio devices" section headers.
@@ -107,6 +111,15 @@ class CommandRecorder:
         self._capture: _Capture | None = None
         self._work_dir: Path | None = None
         self._counter = 0
+        self._max_backlog_bytes = max(
+            int(
+                self._config.sample_rate
+                * _BYTES_PER_SAMPLE
+                * self._config.channels
+                * _MAX_BACKLOG_SECONDS
+            ),
+            _READ_BLOCK_BYTES * 4,
+        )
 
     def record(self, seconds: float) -> Path:
         """Record ``seconds`` of audio and return a new WAV path."""
@@ -167,7 +180,7 @@ class CommandRecorder:
             return capture
         if capture is not None:
             capture.close()
-        self._capture = _Capture(self._argv())
+        self._capture = _Capture(self._argv(), self._max_backlog_bytes)
         return self._capture
 
     def _drop_capture(self) -> None:
@@ -200,7 +213,7 @@ class _Capture:
     while capturing, and a pipe would block the tool once its buffer filled.
     """
 
-    def __init__(self, argv: list[str]) -> None:
+    def __init__(self, argv: list[str], max_buffer_bytes: int) -> None:
         self._stderr: IO[bytes] = tempfile.TemporaryFile()
         popen_kwargs: dict[str, Any] = {"stdout": subprocess.PIPE, "stderr": self._stderr}
         if not is_windows():
@@ -212,7 +225,7 @@ class _Capture:
         except OSError as exc:
             self._stderr.close()
             raise AudioUnavailable(f"failed to start audio capture ({argv[0]}): {exc}") from exc
-        self._reader = _StreamReader(self._process.stdout)
+        self._reader = _StreamReader(self._process.stdout, max_buffer_bytes)
 
     def alive(self) -> bool:
         """True while the capture process is still running."""
@@ -252,47 +265,56 @@ class _Capture:
 
 
 class _StreamReader:
-    """Reads a pipe in a daemon thread into a byte buffer.
+    """Reads a pipe in a daemon thread into a bounded byte buffer.
 
     Reading in a thread lets callers time out when a capture tool stalls
-    instead of blocking the assistant forever.
+    instead of blocking the assistant forever. The buffer keeps only the newest
+    ``max_buffer_bytes``: audio produced while nobody reads is mostly dropped
+    oldest-first instead of growing without bound.
     """
 
-    def __init__(self, stream: IO[bytes]) -> None:
+    def __init__(self, stream: IO[bytes], max_buffer_bytes: int) -> None:
         self._stream = stream
-        self._queue: queue.Queue[bytes | None | Exception] = queue.Queue()
+        self._max_buffer_bytes = max_buffer_bytes
+        self._cond = threading.Condition()
         self._buffer = bytearray()
+        self._epoch = 0
+        self._eof = False
+        self._error: Exception | None = None
         self._thread = threading.Thread(target=self._run, name="nova-capture-reader", daemon=True)
         self._thread.start()
 
     def read_exact(self, nbytes: int, timeout: float) -> bytes | None:
         """Return ``nbytes`` of audio, or ``None`` on EOF; raise AudioError on stall."""
         deadline = time.monotonic() + timeout
-        while len(self._buffer) < nbytes:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise AudioError(f"audio capture stalled for more than {timeout:.1f}s")
-            try:
-                item = self._queue.get(timeout=remaining)
-            except queue.Empty as exc:
-                raise AudioError(f"audio capture stalled for more than {timeout:.1f}s") from exc
-            if item is None:
-                return None
-            if isinstance(item, Exception):
-                raise AudioError(f"audio capture failed: {item}") from item
-            self._buffer.extend(item)
-        data = bytes(self._buffer[:nbytes])
-        del self._buffer[:nbytes]
-        return data
+        collected = bytearray()
+        with self._cond:
+            while len(collected) < nbytes:
+                if self._buffer:
+                    take = min(nbytes - len(collected), len(self._buffer))
+                    collected += self._buffer[:take]
+                    del self._buffer[:take]
+                    continue
+                if self._error is not None:
+                    raise AudioError(f"audio capture failed: {self._error}") from self._error
+                if self._eof:
+                    return None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AudioError(f"audio capture stalled for more than {timeout:.1f}s")
+                self._cond.wait(remaining)
+        return bytes(collected)
 
     def clear(self) -> None:
-        """Drop everything buffered so far."""
-        self._buffer.clear()
-        while True:
-            try:
-                self._queue.get_nowait()
-            except queue.Empty:
-                return
+        """Drop everything buffered so far.
+
+        Bumping the epoch makes the reader discard a block it was already
+        reading before the clear, so stale audio cannot land after it. EOF and
+        error state are kept: flushing cannot revive a dead capture.
+        """
+        with self._cond:
+            self._epoch += 1
+            self._buffer.clear()
 
     def join(self, timeout: float) -> None:
         self._thread.join(timeout=timeout)
@@ -303,15 +325,30 @@ class _StreamReader:
     def _run(self) -> None:
         try:
             while True:
+                with self._cond:
+                    epoch = self._epoch
                 # read1 returns as soon as some bytes are available; read()
                 # would wait for the full block and stall on short clips.
                 block = self._stream.read1(_READ_BLOCK_BYTES)
-                if not block:
-                    self._queue.put(None)
-                    return
-                self._queue.put(block)
+                with self._cond:
+                    if not block:
+                        self._eof = True
+                        self._cond.notify_all()
+                        return
+                    if epoch == self._epoch:
+                        self._append(block)
+                        self._cond.notify_all()
         except (OSError, ValueError) as exc:
-            self._queue.put(exc)
+            with self._cond:
+                self._error = exc
+                self._cond.notify_all()
+
+    def _append(self, block: bytes) -> None:
+        """Append ``block``, dropping the oldest bytes past the backlog cap."""
+        self._buffer.extend(block)
+        excess = len(self._buffer) - self._max_buffer_bytes
+        if excess > 0:
+            del self._buffer[:excess]
 
 
 def _build_command(config: AudioConfig) -> list[str]:

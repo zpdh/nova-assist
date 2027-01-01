@@ -303,6 +303,36 @@ def test_dead_capture_is_restarted_on_next_record(fake_script):
     recorder.close()
 
 
+# Two seconds of 0x0001, then 0x0002 in 0.1 s bursts forever: when nobody
+# reads, the backlog cap must keep the newest audio (2) and drop the old (1).
+_OLD_THEN_NEW = """
+import sys, time
+
+out = sys.stdout.buffer
+out.write(b"\\x01\\x00" * 32000)
+out.flush()
+while True:
+    out.write(b"\\x02\\x00" * 1600)
+    out.flush()
+    time.sleep(0.1)
+"""
+
+
+def test_backlog_keeps_only_the_newest_audio(fake_script):
+    script = fake_script("backlog-capture", _OLD_THEN_NEW)
+    recorder = CommandRecorder(AudioConfig(), argv=[str(script)])
+    first = recorder.record(0.1)  # starts the capture and reads the opening tone
+    time.sleep(2.5)  # nobody reads: the buffer must drop old audio, not grow
+
+    path = recorder.record(0.1)
+
+    _, first_frames = _read_wav(first)
+    _, frames = _read_wav(path)
+    assert first_frames == b"\x01\x00" * 1600
+    assert frames == b"\x02\x00" * 1600
+    recorder.close()
+
+
 def test_record_rejects_non_positive_seconds(fake_script):
     recorder = _recorder(fake_script, loud=0, quiet=0)
 
