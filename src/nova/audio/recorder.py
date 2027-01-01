@@ -103,13 +103,20 @@ def build_recorder(config: AudioConfig) -> Recorder:
     """Construct the recorder selected by ``config.backend``.
 
     Raises:
-        ValueError: for an unknown backend.
+        ValueError: for an unknown backend or an invalid setting.
+        AudioUnavailable: if the capture command cannot be resolved, e.g. no
+            ffmpeg DirectShow audio device when the Windows device is blank.
     """
     return CommandRecorder(config)
 
 
 class CommandRecorder:
-    """A :class:`Recorder` backed by a command-line capture tool."""
+    """A :class:`Recorder` backed by a command-line capture tool.
+
+    The capture command is resolved at construction; on Windows with a blank
+    device that runs ``ffmpeg -list_devices`` (up to a few seconds) and raises
+    :class:`AudioUnavailable` immediately if no device is found.
+    """
 
     def __init__(self, config: AudioConfig, argv: Sequence[str] | None = None) -> None:
         self._config = config.validated()
@@ -338,9 +345,10 @@ class _StreamReader:
     def clear(self) -> None:
         """Drop everything buffered so far.
 
-        Bumping the epoch makes the reader discard a block it was already
-        reading before the clear, so stale audio cannot land after it. EOF and
-        error state are kept: flushing cannot revive a dead capture.
+        Bumping the epoch makes the reader discard the block it was reading
+        when the clear happened, so stale audio cannot land after it (at most
+        one read block of live audio, about 64 ms, is dropped as well). EOF
+        and error state are kept: flushing cannot revive a dead capture.
         """
         with self._cond:
             self._epoch += 1

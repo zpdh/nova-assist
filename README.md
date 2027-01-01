@@ -302,7 +302,10 @@ The shipped `config.toml` keeps those settings platform-neutral
 (`backend = "auto"`, `player = "auto"`), so the same file works on both
 systems. Explicit values override the defaults; relative paths in config
 resolve against the config file's directory, while bare command names resolve
-on `PATH`.
+on `PATH`. One setting is still checked against the platform at load:
+`[audio] backend = "auto"` with a non-blank `device` is valid on Windows
+(`auto` is `ffmpeg`) and rejected on Linux (`auto` is `parecord`, which takes
+no device); set `backend = "ffmpeg"` to use a device on Linux.
 
 ## Brain
 

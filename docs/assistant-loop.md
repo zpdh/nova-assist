@@ -70,8 +70,9 @@ and starts a fresh one on the next call; a dead pipe is never read twice.
 Its stdout is read by a small daemon thread into a buffer capped at the newest
 two seconds: older backlog is dropped while nobody reads, so memory stays
 bounded and the next clip starts from recent audio. `flush()` bumps an epoch
-and empties the buffer so a block the reader was already fetching cannot land
-after the clear. stderr is drained by another daemon thread that keeps only
+and empties the buffer so a block the reader was fetching cannot land after
+the clear (at most one read block of live audio, about 64 ms, is dropped with
+it). stderr is drained by another daemon thread that keeps only
 the trailing 4 KB, included in the error message when the tool exits early.
 The capture format is fixed at 16 kHz mono 16-bit PCM because whisper.cpp
 requires it; other config values are rejected at load time. Stopping the
@@ -106,11 +107,12 @@ resolved at runtime through `nova.platform`:
 
 `CommandRecorder` resolves the capture command when it is constructed, so a
 missing tool or an empty ffmpeg DirectShow device list fails at startup
-instead of on the first wake clip. With a blank Windows device the first
-reported DirectShow device is used and logged once; it is looked up again if
-that capture fails, and setting `[audio] device` skips detection entirely.
-On Windows the whisper-server port probe skips `SO_REUSEADDR`, which would
-otherwise let a busy port look free.
+instead of on the first wake clip (construction can therefore block for up to
+the 5 s ffmpeg device-listing timeout and raise `AudioUnavailable`). With a
+blank Windows device the first reported DirectShow device is used and logged
+once; it is looked up again if that capture fails, and setting
+`[audio] device` skips detection entirely. On Windows the whisper-server port
+probe skips `SO_REUSEADDR`, which would otherwise let a busy port look free.
 
 ## Error policy
 
