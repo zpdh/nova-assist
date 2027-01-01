@@ -56,12 +56,22 @@ after two voiced 20 ms frames and ends it after `silence_seconds` of trailing
 silence (or the `max_utterance_seconds` cap). If speech never starts it returns
 `None` and the assistant goes back to listening.
 
-Each recording is one capture process. Its stdout is read by a small daemon
-thread so a tool that stops producing audio raises `AudioError` (stall
-timeout) instead of blocking the loop forever, and its stderr goes to an
-anonymous temp file that is read into the error message when the tool exits
-early. The capture format is fixed at 16 kHz mono 16-bit PCM because
-whisper.cpp requires it; other config values are rejected at load time.
+The recorder keeps one capture process running and reads from its continuous
+stream, so wake clips follow each other without gaps (a fresh ffmpeg process on
+Windows takes about half a second to open a DirectShow device, which would
+otherwise drop roughly a third of every wake window). Audio the tool produces
+while the assistant is thinking or speaking is dropped by `Recorder.flush()`
+at the start of `_listen_for_wake()`, so Nova never reacts to its own voice.
+If the tool exits or stops producing audio, the reader raises `AudioError`
+(stall timeout) and the recorder stops the process and starts a fresh one on
+the next call; a dead pipe is never read twice.
+
+Its stdout is read by a small daemon thread into a buffer so callers can time
+out instead of blocking the loop forever, and its stderr goes to an anonymous
+temp file that is read into the error message when the tool exits early. The
+capture format is fixed at 16 kHz mono 16-bit PCM because whisper.cpp requires
+it; other config values are rejected at load time. Stopping the process kills
+its children too (process group on POSIX, `taskkill /T` on Windows).
 
 ## Speech output
 
@@ -88,11 +98,8 @@ resolved at runtime through `nova.platform`:
 
 `CommandRecorder` resolves the capture command once per recorder, so the
 ffmpeg device listing (a subprocess on Windows when `device` is blank) runs
-once rather than on every wake hop. Closing a capture stops the tool and its
-children together (process group on POSIX, `taskkill /T` on Windows), because
-wrapper scripts holding stdout open would otherwise block the reader thread
-until its join timeout. On Windows the whisper-server port probe skips
-`SO_REUSEADDR`, which would otherwise let a busy port look free.
+once rather than on every wake hop. On Windows the whisper-server port probe
+skips `SO_REUSEADDR`, which would otherwise let a busy port look free.
 
 ## Error policy
 
@@ -123,13 +130,19 @@ voice mode. That is also the quickest way to try Nova without a microphone.
 
 ## Verification
 
-- `pytest` — 224 unit tests, no hardware: fake recorder/transcriber/speaker
+- `pytest` — 229 unit tests, no hardware: fake recorder/transcriber/speaker
   drive the loop, fake scripts stand in for the capture tool and TTS binaries,
   and one regression test runs the loop against the real `CommandRecorder`.
 - `python -m nova --help` and the config-error path (`exit 2`) are exercised
   from the CLI tests.
 - GitHub Actions runs lint, format and the suite on `ubuntu-latest` and
   `windows-latest`.
-- Not yet exercised live (needs a microphone, whisper.cpp binaries and a piper
-  voice): the full spoken round-trip. To try it: `python -m nova` on a machine
-  with those tools installed.
+- Live on Windows 11 (2027-01-01): `ffmpeg` DirectShow capture at 16 kHz mono
+  in a continuous stream (first 1 s clip after ~0.5 s startup, following clips
+  back to back), `whisper-cli.exe` and `whisper-server.exe` transcribing
+  synthesized speech, `piper.exe` + `winsound` playback, and the assistant loop
+  end to end (real STT, brain client and TTS, stub LLM, clips cut from a
+  synthesized "hey nova what time is it" recording).
+- Still unverified: a wake phrase spoken into the physical microphone through
+  the live loop (the acoustic speaker-to-mic loopback was too faint for
+  whisper here). To try it: `python -m nova` and say "hey nova".

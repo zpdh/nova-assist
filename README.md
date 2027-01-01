@@ -206,8 +206,9 @@ boundary.
 ## Audio capture
 
 The `nova.audio` package exposes a `Recorder` protocol and a `build_recorder`
-factory. `CommandRecorder` spawns the capture tool per recording, reads raw
-16-bit PCM from its stdout, and writes 16 kHz mono WAV files.
+factory. `CommandRecorder` runs the capture tool as one long-lived process,
+reads raw 16-bit PCM from its stdout as a continuous stream, and writes 16 kHz
+mono WAV files.
 
 | Backend | Tool | Platform |
 |---|---|---|
@@ -219,17 +220,24 @@ factory. `CommandRecorder` spawns the capture tool per recording, reads raw
 
 - `record(seconds)` captures a fixed clip (used for the wake window) into a new
   file; the caller hands it back with `discard(path)` when it is no longer
-  needed.
+  needed. Consecutive clips are cut from the same stream, so there are no gaps
+  between them (a fresh ffmpeg process on Windows takes about half a second to
+  open a DirectShow device).
 - `record_utterance(max_seconds)` captures a command and stops after
   `silence_seconds` of trailing silence, using a small energy-based endpointer
   (`nova.audio.vad.Endpointer`). It returns `None` when nobody spoke.
+- `flush()` drops audio buffered since the last read. The assistant calls it
+  before listening for the wake phrase so audio from thinking or speaking is
+  never mistaken for the next command.
+- If the capture tool dies or stalls, the recorder stops it and starts a fresh
+  process on the next call.
 
 The capture format is fixed at 16 kHz mono 16-bit PCM because whisper.cpp
 requires it; other values of `sample_rate` / `channels` are rejected when the
 config loads. A capture tool that exits early or produces no audio for a few
 seconds raises `AudioError`; whatever it wrote to stderr is included in the
-message (stderr is sunk to a temp file, never an unread pipe). Closing a
-capture stops the tool together with any child processes it spawned (POSIX
+message (stderr is sunk to a temp file, never an unread pipe). Closing the
+recorder stops the tool together with any child processes it spawned (POSIX
 process group; `taskkill /T` on Windows), so wrapper scripts cannot keep the
 output pipe open.
 
