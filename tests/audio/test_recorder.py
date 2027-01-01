@@ -321,6 +321,23 @@ def test_parse_dshow_audio_device_skips_video_and_alternative_names():
     assert parse_dshow_audio_device(_DSHOW_LISTING) == "Microphone (Realtek(R) Audio)"
 
 
+_DSHOW_LISTING_TAGGED = """
+[in#0 @ 0000] "DroidCam Video" (video)
+[in#0 @ 0000]   Alternative name "@device_pnp_\\\\?\\\\root#media#0002"
+[in#0 @ 0000] "OBS Virtual Camera" (none)
+[in#0 @ 0000]   Alternative name "@device_sw_{860BB310}"
+[in#0 @ 0000] "Microphone (HyperX Cloud Stinger S)" (audio)
+[in#0 @ 0000]   Alternative name "@device_cm_{33D9A762}"
+[in#0 @ 0000] "Voicemeeter Out A4 (VB-Audio Voicemeeter VAIO)" (audio)
+"""
+
+
+def test_parse_dshow_audio_device_understands_tagged_output():
+    assert parse_dshow_audio_device(_DSHOW_LISTING_TAGGED) == (
+        "Microphone (HyperX Cloud Stinger S)"
+    )
+
+
 def test_parse_dshow_audio_device_returns_none_without_audio_section():
     output = '[dshow @ 0000] "DirectShow video devices"\n[dshow @ 0000]   "Webcam"\n'
 

@@ -51,6 +51,9 @@ _STALL_TIMEOUT_S = 5.0
 _DEVICE_LIST_TIMEOUT_S = 5.0
 _BYTES_PER_SAMPLE = 2  # s16le
 _QUOTED = re.compile(r'"([^"]+)"')
+# ffmpeg 8+ tags each device with its kind on the same line instead of
+# printing "DirectShow audio devices" section headers.
+_TAGGED = re.compile(r'"([^"]+)"\s*\((audio|video|none)\)\s*$')
 
 
 @runtime_checkable
@@ -380,19 +383,32 @@ def _signal_group(pgid: int, sig: int) -> None:
 def parse_dshow_audio_device(output: str) -> str | None:
     """Return the first audio device name in ``ffmpeg -list_devices`` output.
 
-    ffmpeg prints the list on stderr: a ``DirectShow audio devices`` header
-    followed by quoted device names, each with an indented ``Alternative name``
-    line that is not a device of its own.
+    ffmpeg prints the list on stderr in one of two shapes:
+
+    - ffmpeg 8+: every device line ends with its kind, e.g.
+      ``"Microphone (Realtek(R) Audio)" (audio)``;
+    - older releases: a ``DirectShow audio devices`` header followed by
+      quoted device names.
+
+    Each device has an indented ``Alternative name`` line that is not a device
+    of its own.
     """
     in_audio = False
     for line in output.splitlines():
+        if "Alternative name" in line:
+            continue
+        tagged = _TAGGED.search(line)
+        if tagged:
+            if tagged.group(2) == "audio":
+                return tagged.group(1)
+            continue
         if "DirectShow video devices" in line:
             in_audio = False
             continue
         if "DirectShow audio devices" in line:
             in_audio = True
             continue
-        if not in_audio or "Alternative name" in line:
+        if not in_audio:
             continue
         match = _QUOTED.search(line)
         if match:
